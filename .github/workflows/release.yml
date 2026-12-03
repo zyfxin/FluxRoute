@@ -1,0 +1,83 @@
+name: Release Windows Build
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v0.2.0)"
+        required: true
+        default: "v0.2.0"
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.1
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run unit tests
+        shell: pwsh
+        run: cargo test --no-fail-fast
+
+      - name: Build release executable
+        shell: pwsh
+        run: cargo build --release
+
+      - name: Download latest Mihomo Windows core
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          New-Item -ItemType Directory -Force -Path dist/portable/core | Out-Null
+          $headers = @{ "User-Agent" = "FluxRoute-Release-CI" }
+          $release = Invoke-RestMethod -Uri "https://api.github.com/repos/MetaCubeX/mihomo/releases/latest" -Headers $headers
+          $asset = $release.assets | Where-Object {
+            $_.name -match "^mihomo-windows-amd64-v.*\.zip$" -and $_.name -notmatch "compatible|go120|go122|alpha"
+          } | Select-Object -First 1
+          if (-not $asset) {
+            $asset = $release.assets | Where-Object { $_.name -match "^mihomo-windows-amd64.*\.zip$" } | Select-Object -First 1
+          }
+          if ($asset) {
+            Write-Host "Downloading $($asset.name) ..."
+            Invoke-WebRequest -Uri $asset.browser_download_url -OutFile "mihomo.zip"
+            Expand-Archive -Path "mihomo.zip" -DestinationPath "mihomo_extracted" -Force
+            $exe = Get-ChildItem -Path "mihomo_extracted" -Recurse -Filter "*.exe" | Select-Object -First 1
+            if ($exe) {
+              Copy-Item $exe.FullName -Destination "dist/portable/core/mihomo.exe"
+            }
+          }
+
+      - name: Package release artifacts
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          New-Item -ItemType Directory -Force -Path dist/portable | Out-Null
+          # 1. Direct executable for 1-click in-app GitHub self-update
+          Copy-Item "target/release/fluxroute.exe" -Destination "dist/fluxroute-windows-x86_64.exe"
+          # 2. Portable zip bundle with Mihomo core
+          Copy-Item "target/release/fluxroute.exe" -Destination "dist/portable/fluxroute.exe"
+          Copy-Item "README.md" -Destination "dist/portable/README.md"
+          Copy-Item "LICENSE" -Destination "dist/portable/LICENSE"
+          Compress-Archive -Path "dist/portable/*" -DestinationPath "dist/FluxRoute-windows-x86_64-portable.zip" -Force
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+          generate_release_notes: true
+          files: |
+            dist/fluxroute-windows-x86_64.exe
+            dist/FluxRoute-windows-x86_64-portable.zip

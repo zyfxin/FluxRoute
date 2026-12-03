@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="vr-bg" x1="6" y1="4" x2="58" y2="60" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0B84E8"/>
+      <stop offset="55%" stop-color="#0067C0"/>
+      <stop offset="100%" stop-color="#0A3D7A"/>
+    </linearGradient>
+    <linearGradient id="vr-sheen" x1="8" y1="6" x2="56" y2="34" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.28"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.0"/>
+    </linearGradient>
+    <linearGradient id="vr-branch-top" x1="20" y1="32" x2="48" y2="20" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="100%" stop-color="#6FE3FF"/>
+    </linearGradient>
+    <linearGradient id="vr-branch-bot" x1="20" y1="32" x2="48" y2="44" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="100%" stop-color="#65E8A4"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Fluent rounded squircle badge -->
+  <rect x="3" y="3" width="58" height="58" rx="14" fill="url(#vr-bg)"/>
+  <rect x="3.75" y="3.75" width="56.5" height="56.5" rx="13.25" stroke="#FFFFFF" stroke-opacity="0.22" stroke-width="1.5"/>
+  <path d="M17 4.5H47C53.6 4.5 59.5 10.4 59.5 17V24C46 28 18 28 4.5 24V17C4.5 10.4 10.4 4.5 17 4.5Z" fill="url(#vr-sheen)"/>
+
+  <!-- Subtle outer radar ring -->
+  <circle cx="32" cy="32" r="20.5" stroke="#FFFFFF" stroke-opacity="0.14" stroke-width="1.4" stroke-dasharray="4 4"/>
+
+  <!-- Incoming trunk -> smart per-app split routes -->
+  <path d="M14 32H25.5" stroke="#FFFFFF" stroke-width="3.6" stroke-linecap="round"/>
+  <path d="M25.5 32C31 32 33 20.5 41 20.5H46" stroke="url(#vr-branch-top)" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M25.5 32C31 32 33 43.5 41 43.5H46" stroke="url(#vr-branch-bot)" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round"/>
+
+  <!-- Central routing hub -->
+  <circle cx="25.5" cy="32" r="4.2" fill="#FFFFFF"/>
+  <circle cx="25.5" cy="32" r="1.9" fill="#0067C0"/>
+
+  <!-- Fixed destination nodes -->
+  <circle cx="47.5" cy="20.5" r="4.4" fill="#6FE3FF"/>
+  <circle cx="47.5" cy="20.5" r="2.0" fill="#003152"/>
+  <circle cx="47.5" cy="43.5" r="4.4" fill="#65E8A4"/>
+  <circle cx="47.5" cy="43.5" r="2.0" fill="#063B22"/>
+</svg>

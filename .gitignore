@@ -1,0 +1,17 @@
+# Rust build output
+/target/
+
+# Large bundled runtime binaries & geo databases (downloaded/placed separately)
+/core/*.exe
+/core/*.dat
+/core/*.mmdb
+/core/config.yaml
+/core/cache.db
+
+# Local OS / editor artifacts
+*.log
+*.bak
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
