@@ -98,7 +98,7 @@ impl MihomoPipeClient {
         };
 
         if !core_running {
-            status.error_message = Some("独立内核尚未启动".to_string());
+            status.error_message = Some("Mihomo 内核尚未启动".to_string());
             return status;
         }
 

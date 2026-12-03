@@ -134,7 +134,7 @@ fn main() {
             )));
             options.window_min_size = Some(size(px(960.), px(640.)));
             options.titlebar = Some(TitlebarOptions {
-                title: Some("FluxRoute · 独立多订阅智能网关".into()),
+                title: Some("FluxRoute · 智能代理路由".into()),
                 appears_transparent: true,
                 traffic_light_position: Some(point(px(9.0), px(9.0))),
             });

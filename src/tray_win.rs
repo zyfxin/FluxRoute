@@ -254,7 +254,7 @@ mod win_impl {
             .snapshot
             .lock()
             .map(|s| format_tooltip(&s))
-            .unwrap_or_else(|_| "FluxRoute · 独立多订阅智能网关".to_string());
+            .unwrap_or_else(|_| "FluxRoute · 智能代理路由".to_string());
 
         let mut nid = NOTIFYICONDATAW {
             cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,

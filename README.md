@@ -4,7 +4,7 @@
 
 <h1 align="center">FluxRoute</h1>
 
-> 基于 **Rust + GPUI + Mihomo** 打造的独立 Windows 11 原生 Mica 多订阅智能代理网关，专注**按进程锁定固定出口节点**与极致流畅的原生桌面体验。
+> 基于 **Rust + GPUI + Mihomo** 打造的 Windows 11 原生 Mica 多订阅智能代理路由客户端，专注**按进程锁定固定出口节点**与极致流畅的原生桌面体验。
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-0078D4.svg)](#)
@@ -28,7 +28,7 @@
   - **概览页直接切节点**：首页内联切换代理组与节点，下拉列表实时显示延迟并支持按延迟排序。
   - **并发延迟测速**：支持 Mihomo 原生分组并发测速与单节点即时测速。
   - **系统代理 & TUN 虚拟网卡**：单一 TUN 总开关（默认 `gVisor` + `DNS 劫持` + 关闭严格路由以兼容 WSL / Tailscale / 虚拟机），高级参数收拢在独立弹窗中。
-  - **实时连接 & 独立运行日志**：实时观测进程流量速率、命中规则、代理链路，日志支持关键字与级别过滤。
+  - **实时连接 & 运行日志**：实时观测进程流量速率、命中规则、代理链路，日志支持关键字与级别过滤。
   - **原生系统托盘**：默认关闭窗口隐入右下角托盘继续后台运行，支持左键唤起、右键快速切换模式 / 系统代理 / TUN 与安全退出。
   - **GitHub 在线更新**：内置 GitHub Releases 检查与一键下载自更新（直连受限时自动回退本地 Mihomo 代理端口加速）。
 
@@ -52,7 +52,7 @@
 # 运行单元测试
 cargo test
 
-# 运行独立内核自检
+# 运行内核自检
 cargo run -- --self-check
 
 # 编译正式版

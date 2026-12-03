@@ -165,7 +165,7 @@ impl CoreProcessManager {
             .spawn()
             .with_context(|| format!("启动 Mihomo 内核失败: {}", bin.display()))?;
 
-        self.push_log(format!("[Core] 已启动独立内核: {}", bin.display()));
+        self.push_log(format!("[Core] 已启动 Mihomo 内核: {}", bin.display()));
 
         if let Some(stdout) = child.stdout.take() {
             let logs = self.logs.clone();
@@ -236,7 +236,7 @@ impl CoreProcessManager {
         {
             let _ = ch.kill();
             let _ = ch.wait();
-            self.push_log("[Core] 已停止独立内核");
+            self.push_log("[Core] 已停止 Mihomo 内核");
         }
     }
 }

@@ -378,7 +378,7 @@ nameserver:
         Value::Sequence(final_rules.into_iter().map(Value::String).collect()),
     );
 
-    serde_yaml::to_string(&Value::Mapping(root_map)).context("序列化独立 Mihomo 配置失败")
+    serde_yaml::to_string(&Value::Mapping(root_map)).context("序列化 Mihomo 配置失败")
 }
 
 #[cfg(test)]

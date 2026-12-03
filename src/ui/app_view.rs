@@ -84,7 +84,7 @@ impl NavPage {
             Self::Subscriptions => "点击任意订阅卡片即可切换为主订阅，支持跨订阅节点聚合",
             Self::Processes => "实时检测本机运行进程，一键绑定到指定固定节点",
             Self::Connections => "实时观测各进程的流量去向、命中规则与代理链路",
-            Self::Logs => "Mihomo 独立内核实时输出日志，支持关键字检索与级别过滤",
+            Self::Logs => "Mihomo 内核实时输出日志，支持关键字检索与级别过滤",
             Self::Settings => "Mihomo 内核参数、端口、IPv6、TUN 协议栈、DNS、系统代理与自启配置",
         }
     }
@@ -1011,7 +1011,7 @@ impl AppRouterView {
                 this.ensure_valid_selected_group();
                 if let Err(err) = boot_res {
                     window.push_notification(
-                        Notification::error(format!("启动独立内核失败: {err}")),
+                        Notification::error(format!("启动 Mihomo 内核失败: {err}")),
                         cx,
                     );
                 }
@@ -1340,7 +1340,7 @@ impl AppRouterView {
                     this.core.set_custom_core_path(Some(path));
                     this.core.stop();
                     window.push_notification(
-                        Notification::info("已切换内核文件，正在重启独立内核..."),
+                        Notification::info("已切换内核文件，正在重启 Mihomo 内核..."),
                         cx,
                     );
                     this.boot_core_and_refresh(window, cx);
@@ -2306,7 +2306,7 @@ impl AppRouterView {
                                     .child("FluxRoute"),
                             )
                             .child(micro_badge(
-                                "独立智能网关",
+                                "智能路由",
                                 if p.active { p.accent } else { p.muted },
                                 if p.active {
                                     p.accent.opacity(0.14)
@@ -2719,7 +2719,7 @@ impl AppRouterView {
                         })),
                 )
                 .child(
-                    fluent_tool_btn("hdr-restart-core", "重启独立内核", Some(CatalogIcon::Power), false, p)
+                    fluent_tool_btn("hdr-restart-core", "重启内核", Some(CatalogIcon::Power), false, p)
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.core.stop();
                             this.boot_core_and_refresh(window, cx);
@@ -4678,7 +4678,7 @@ impl AppRouterView {
                             .child(if self.state.gateway_mode == GatewayMode::OnlyConfiguredApps {
                                 "当前模式：「仅指定进程」— 仅下方启用的进程走各自固定节点，其余全部软件直连。"
                             } else {
-                                "当前模式：下方进程规则优先级高于订阅分流规则，支持为每个进程分配不同订阅的独立节点。"
+                                "当前模式：下方进程规则优先级高于订阅分流规则，支持为每个进程分配不同订阅的专属固定节点。"
                             }),
                     )
                     .child(

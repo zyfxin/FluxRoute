@@ -53,7 +53,7 @@ impl GatewayMode {
         match self {
             Self::Rule => "常规网关分流：日常按订阅规则走，同时优先锁定指定进程的固定节点",
             Self::Global => "常规全局模式：除内网外全部走选定的全局出口节点",
-            Self::OnlyConfiguredApps => "独立进程分流：仅「进程分流」列表里的软件走各自固定节点，其余全部直连",
+            Self::OnlyConfiguredApps => "指定进程分流：仅「进程分流」列表里的软件走各自固定节点，其余全部直连",
             Self::Direct => "直连放行模式：所有流量直接连接，不经过代理节点",
         }
     }

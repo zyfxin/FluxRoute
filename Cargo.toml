@@ -4,7 +4,7 @@ version = "0.2.0"
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/zyfxin/FluxRoute"
-description = "Standalone Windows 11 native Mica proxy gateway with multi-subscription per-process fixed-node routing, built with Rust, GPUI, and Mihomo"
+description = "Windows 11 native Mica proxy router with multi-subscription per-process fixed-node routing, built with Rust, GPUI, and Mihomo"
 
 [dependencies]
 anyhow = "1.0"
