@@ -332,6 +332,15 @@ impl MihomoPipeClient {
         Ok(())
     }
 
+    pub fn is_tun_enabled(&self) -> Option<bool> {
+        let (code, body) = self.request("GET", "/configs", None).ok()?;
+        if !(200..300).contains(&code) {
+            return None;
+        }
+        let cfg: Value = serde_json::from_str(&body).ok()?;
+        cfg.get("tun")?.get("enable")?.as_bool()
+    }
+
     pub fn put_configs_file(&self, yaml_path: &Path, force: bool) -> Result<()> {
         let payload = serde_json::json!({ "path": yaml_path.display().to_string() }).to_string();
         let uri = if force { "/configs?force=true" } else { "/configs" };

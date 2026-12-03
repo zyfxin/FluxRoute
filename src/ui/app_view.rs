@@ -143,8 +143,8 @@ impl SearchableListItem for ProxyOption {
         }
         if self.is_group {
             return match &self.now {
-                Some(now) if !now.is_empty() => format!("[策略组] {} ({})", self.name, now).into(),
-                _ => format!("[策略组] {}", self.name).into(),
+                Some(now) if !now.is_empty() => format!("{} · {}", self.name, now).into(),
+                _ => self.name.clone().into(),
             };
         }
         match self.delay_ms {
@@ -158,7 +158,13 @@ impl SearchableListItem for ProxyOption {
         let badge_text: SharedString = if self.is_builtin {
             "内置".into()
         } else if self.is_group {
-            "策略组".into()
+            match self.node_type.as_str() {
+                "Selector" => "手动".into(),
+                "URLTest" => "测速".into(),
+                "Fallback" => "容灾".into(),
+                "LoadBalance" => "均衡".into(),
+                _ => "分组".into(),
+            }
         } else if let Some(sub) = &self.subscription_name {
             sub.clone().into()
         } else {
@@ -521,6 +527,7 @@ impl AppRouterView {
             let close_to_tray_for_hook = close_to_tray_flag.clone();
             let allow_close_for_hook = allow_close_flag.clone();
             let tray_for_hook = tray.clone();
+            let core_for_hook = core.clone();
             window.on_window_should_close(cx, move |_window, _cx| {
                 if allow_close_for_hook.load(Ordering::Acquire) {
                     tray_for_hook.shutdown();
@@ -530,7 +537,14 @@ impl AppRouterView {
                     hide_window_to_tray(main_hwnd);
                     return false;
                 }
+                // User is genuinely exiting the app: cleanly disable system proxy & tear down TUN + core first!
                 tray_for_hook.shutdown();
+                let st = load_state();
+                if st.system_proxy_enabled {
+                    let _ = crate::sys_proxy::set_windows_system_proxy(false, st.mixed_port);
+                }
+                core_for_hook.stop();
+                release_single_instance_lock();
                 true
             });
         }
@@ -2181,11 +2195,11 @@ fn render_sparkline(samples: &VecDeque<u64>, color: Hsla, p: &ArgusPalette) -> D
     let max_val = samples.iter().copied().max().unwrap_or(0).max(1024);
     h_flex()
         .w_full()
-        .h(px(30.))
+        .h(px(42.))
         .items_end()
-        .gap(px(2.))
-        .px(px(6.))
-        .py(px(4.))
+        .gap(px(2.5))
+        .px(px(8.))
+        .py(px(5.))
         .rounded(px(5.))
         .border_1()
         .border_color(p.stroke)
@@ -3156,7 +3170,7 @@ impl AppRouterView {
                     .pr(px(12.))
                     .gap(px(12.))
                     .pb(px(10.))
-                    // 1. Top Hero Row: Current Subscription & Quota (Left) + Active Node Switcher (Right)
+                    // 1. Top Row: Current Subscription & Package Quota (Left) + Network Takeover & Proxy Mode (Right)
                     .child(
                         div()
                             .flex()
@@ -3165,17 +3179,17 @@ impl AppRouterView {
                             .w_full()
                             .flex_shrink_0()
                             .gap(px(12.))
-                            // Left: Active Subscription & Package Traffic
+                            // Left: Active Subscription & Package Traffic (roomy, comfortable padding)
                             .child(
                                 fluent_card(p)
                                     .flex_1()
                                     .min_w_0()
-                                    .p(px(14.))
+                                    .p(px(16.))
                                     .justify_between()
-                                    .gap(px(10.))
+                                    .gap(px(12.))
                                     .child(
                                         v_flex()
-                                            .gap(px(10.))
+                                            .gap(px(12.))
                                             .child(
                                                 h_flex()
                                                     .w_full()
@@ -3215,7 +3229,7 @@ impl AppRouterView {
                                                                         p,
                                                                     )
                                                                     .h(px(26.))
-                                                                    .px(px(8.))
+                                                                    .px(px(9.))
                                                                     .text_size(px(11.5))
                                                                     .on_click(cx.listener(
                                                                         move |this, _, window, cx| {
@@ -3237,7 +3251,7 @@ impl AppRouterView {
                                                                     p,
                                                                 )
                                                                 .h(px(26.))
-                                                                .px(px(8.))
+                                                                .px(px(9.))
                                                                 .text_size(px(11.5))
                                                                 .on_click(cx.listener(|this, _, _, cx| {
                                                                     this.active_page = NavPage::Subscriptions;
@@ -3258,7 +3272,7 @@ impl AppRouterView {
                                                             .flex_1()
                                                             .min_w_0()
                                                             .font_family(display_font(cx))
-                                                            .text_size(px(20.))
+                                                            .text_size(px(22.))
                                                             .font_weight(LABEL_WEIGHT)
                                                             .text_color(p.ink)
                                                             .truncate()
@@ -3274,8 +3288,8 @@ impl AppRouterView {
                                             .child(
                                                 v_flex()
                                                     .w_full()
-                                                    .gap(px(7.))
-                                                    .p(px(10.))
+                                                    .gap(px(8.))
+                                                    .p(px(12.))
                                                     .rounded(px(6.))
                                                     .border_1()
                                                     .border_color(p.stroke)
@@ -3288,7 +3302,7 @@ impl AppRouterView {
                                                             .gap(px(8.))
                                                             .child(
                                                                 div()
-                                                                    .text_size(px(12.))
+                                                                    .text_size(px(12.5))
                                                                     .font_weight(LABEL_WEIGHT)
                                                                     .text_color(p.ink)
                                                                     .truncate()
@@ -3305,7 +3319,7 @@ impl AppRouterView {
                                                             .child(
                                                                 div()
                                                                     .flex_shrink_0()
-                                                                    .text_size(px(11.5))
+                                                                    .text_size(px(12.))
                                                                     .font_weight(LABEL_WEIGHT)
                                                                     .text_color(if sub_total > 0 {
                                                                         sub_bar_color
@@ -3325,7 +3339,7 @@ impl AppRouterView {
                                                     .child(
                                                         div()
                                                             .w_full()
-                                                            .h(px(4.5))
+                                                            .h(px(5.))
                                                             .rounded_full()
                                                             .bg(p.stroke_strong)
                                                             .overflow_hidden()
@@ -3353,7 +3367,7 @@ impl AppRouterView {
                                                             .gap(px(8.))
                                                             .child(
                                                                 div()
-                                                                    .text_size(px(11.))
+                                                                    .text_size(px(11.5))
                                                                     .text_color(if expire_warn { p.upload } else { p.muted })
                                                                     .truncate()
                                                                     .child(format!("到期：{expire_text}")),
@@ -3361,7 +3375,7 @@ impl AppRouterView {
                                                             .child(
                                                                 div()
                                                                     .flex_shrink_0()
-                                                                    .text_size(px(11.))
+                                                                    .text_size(px(11.5))
                                                                     .text_color(p.faint)
                                                                     .child(if sub_total > 0 {
                                                                         format!("剩余 {}", format_bytes(sub_total.saturating_sub(sub_used)))
@@ -3380,7 +3394,7 @@ impl AppRouterView {
                                             .justify_between()
                                             .child(
                                                 div()
-                                                    .text_size(px(11.5))
+                                                    .text_size(px(12.))
                                                     .text_color(p.muted)
                                                     .child(format!(
                                                         "已锁定 {enabled_rules} 个指定进程 · 共 {} 个订阅",
@@ -3390,7 +3404,7 @@ impl AppRouterView {
                                             .child(
                                                 div()
                                                     .id("dash-go-rules-link")
-                                                    .text_size(px(11.5))
+                                                    .text_size(px(12.))
                                                     .text_color(p.accent)
                                                     .cursor_pointer()
                                                     .on_click(cx.listener(|this, _, _, cx| {
@@ -3401,34 +3415,87 @@ impl AppRouterView {
                                             ),
                                     ),
                             )
-                            // Right: Active Node + Inline Switcher (Minimalist)
+                            // Right Column: Compact Network Takeover + Compact Segmented Proxy Mode
                             .child(
-                                fluent_card(p)
+                                v_flex()
                                     .flex_1()
                                     .min_w_0()
-                                    .p(px(14.))
-                                    .justify_between()
-                                    .gap(px(10.))
+                                    .gap(px(12.))
                                     .child(
-                                        v_flex()
+                                        fluent_card(p)
+                                            .w_full()
+                                            .p(px(14.))
+                                            .justify_center()
                                             .gap(px(10.))
                                             .child(
                                                 h_flex()
                                                     .w_full()
                                                     .items_center()
                                                     .justify_between()
-                                                    .gap(px(8.))
+                                                    .gap(px(10.))
                                                     .child(
                                                         h_flex()
+                                                            .flex_1()
+                                                            .min_w_0()
                                                             .items_center()
-                                                            .gap(px(8.))
-                                                            .child(fluent_icon(CatalogIcon::Wifi, 15., p.net))
+                                                            .gap(px(10.))
+                                                            .child(fluent_icon(CatalogIcon::Shield, 16., p.accent))
                                                             .child(
                                                                 div()
                                                                     .text_size(px(13.))
                                                                     .font_weight(LABEL_WEIGHT)
-                                                                    .text_color(p.muted)
-                                                                    .child("当前节点"),
+                                                                    .text_color(p.ink)
+                                                                    .child("系统代理"),
+                                                            )
+                                                            .child(
+                                                                div()
+                                                                    .text_size(px(11.5))
+                                                                    .text_color(p.faint)
+                                                                    .truncate()
+                                                                    .child(format!("127.0.0.1:{}", self.state.mixed_port)),
+                                                            ),
+                                                    )
+                                                    .child(
+                                                        div().flex_shrink_0().child(
+                                                            Switch::new("dash-sys-proxy")
+                                                                .small()
+                                                                .checked(self.state.system_proxy_enabled)
+                                                                .on_click(cx.listener(|this, checked, window, cx| {
+                                                                    this.toggle_system_proxy(*checked, window, cx);
+                                                                })),
+                                                        ),
+                                                    ),
+                                            )
+                                            .child(div().w_full().h(px(1.)).bg(p.stroke))
+                                            .child(
+                                                h_flex()
+                                                    .w_full()
+                                                    .items_center()
+                                                    .justify_between()
+                                                    .gap(px(10.))
+                                                    .child(
+                                                        h_flex()
+                                                            .flex_1()
+                                                            .min_w_0()
+                                                            .items_center()
+                                                            .gap(px(10.))
+                                                            .child(fluent_icon(CatalogIcon::ShieldCheck, 16., p.net))
+                                                            .child(
+                                                                div()
+                                                                    .text_size(px(13.))
+                                                                    .font_weight(LABEL_WEIGHT)
+                                                                    .text_color(p.ink)
+                                                                    .child("TUN 虚拟网卡"),
+                                                            )
+                                                            .child(
+                                                                div()
+                                                                    .text_size(px(11.5))
+                                                                    .text_color(p.faint)
+                                                                    .truncate()
+                                                                    .child(format!(
+                                                                        "{} · 全机接管",
+                                                                        self.state.tun_stack.to_uppercase()
+                                                                    )),
                                                             ),
                                                     )
                                                     .child(
@@ -3436,430 +3503,358 @@ impl AppRouterView {
                                                             .flex_shrink_0()
                                                             .items_center()
                                                             .gap(px(6.))
-                                                            .child(
-                                                                fluent_tool_btn(
-                                                                    "dash-sort-delay",
-                                                                    if self.sort_nodes_by_delay {
-                                                                        "延迟序"
-                                                                    } else {
-                                                                        "默认序"
-                                                                    },
-                                                                    Some(CatalogIcon::ArrowUpDown),
-                                                                    self.sort_nodes_by_delay,
-                                                                    p,
+                                                            .when(!self.status.is_admin, |this| {
+                                                                this.child(
+                                                                    fluent_tool_btn(
+                                                                        "dash-elevate",
+                                                                        "管理员重启",
+                                                                        Some(CatalogIcon::Shield),
+                                                                        false,
+                                                                        p,
+                                                                    )
+                                                                    .h(px(24.))
+                                                                    .px(px(8.))
+                                                                    .text_size(px(11.))
+                                                                    .on_click(cx.listener(|this, _, window, cx| {
+                                                                        release_single_instance_lock();
+                                                                        this.core.stop();
+                                                                        if let Err(err) = relaunch_as_admin() {
+                                                                            window.push_notification(
+                                                                                Notification::error(err.to_string()),
+                                                                                cx,
+                                                                            );
+                                                                        } else {
+                                                                            this.allow_close_flag.store(true, Ordering::Release);
+                                                                            this.tray.shutdown();
+                                                                            cx.quit();
+                                                                        }
+                                                                    })),
                                                                 )
-                                                                .h(px(26.))
-                                                                .px(px(8.))
-                                                                .text_size(px(11.5))
-                                                                .on_click(cx.listener(|this, _, window, cx| {
-                                                                    this.sort_nodes_by_delay = !this.sort_nodes_by_delay;
-                                                                    this.sync_dashboard_selects(window, cx);
-                                                                    cx.notify();
-                                                                })),
-                                                            )
+                                                            })
+                                                            .child({
+                                                                let hover_bg = p.hover_strong;
+                                                                div()
+                                                                    .id("dash-tun-settings-btn")
+                                                                    .size(px(24.))
+                                                                    .rounded(px(5.))
+                                                                    .border_1()
+                                                                    .border_color(p.stroke)
+                                                                    .bg(p.control_face)
+                                                                    .flex()
+                                                                    .items_center()
+                                                                    .justify_center()
+                                                                    .cursor_pointer()
+                                                                    .hover(move |s| s.bg(hover_bg))
+                                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                                        this.show_tun_modal = true;
+                                                                        cx.notify();
+                                                                    }))
+                                                                    .child(fluent_icon(CatalogIcon::Settings, 13., p.muted))
+                                                            })
                                                             .child(
-                                                                fluent_tool_btn(
-                                                                    "dash-test-group",
-                                                                    if self.is_testing_delays {
-                                                                        "测速中"
-                                                                    } else {
-                                                                        "测速"
-                                                                    },
-                                                                    Some(CatalogIcon::Zap),
-                                                                    false,
-                                                                    p,
-                                                                )
-                                                                .h(px(26.))
-                                                                .px(px(8.))
-                                                                .text_size(px(11.5))
-                                                                .on_click(cx.listener(move |this, _, window, cx| {
-                                                                    this.test_all_delays(
-                                                                        active_group_for_test.clone(),
-                                                                        window,
-                                                                        cx,
-                                                                    );
-                                                                })),
-                                                            )
-                                                            .child(
-                                                                fluent_tool_btn(
-                                                                    "dash-go-proxies",
-                                                                    "全部",
-                                                                    Some(CatalogIcon::ChevronRight),
-                                                                    false,
-                                                                    p,
-                                                                )
-                                                                .h(px(26.))
-                                                                .px(px(8.))
-                                                                .text_size(px(11.5))
-                                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                                    this.active_page = NavPage::Proxies;
-                                                                    cx.notify();
-                                                                })),
+                                                                Switch::new("dash-tun")
+                                                                    .small()
+                                                                    .checked(self.status.tun_enabled)
+                                                                    .on_click(cx.listener(|this, checked, window, cx| {
+                                                                        this.toggle_tun_mode(*checked, window, cx);
+                                                                    })),
                                                             ),
                                                     ),
-                                            )
-                                            // Active Node Recessed Highlight Box
+                                            ),
+                                    )
+                                    .child(
+                                        fluent_card(p)
+                                            .flex_1()
+                                            .w_full()
+                                            .p(px(14.))
+                                            .justify_between()
+                                            .gap(px(10.))
                                             .child(
                                                 h_flex()
                                                     .w_full()
                                                     .items_center()
                                                     .justify_between()
-                                                    .gap(px(10.))
-                                                    .px(px(10.))
-                                                    .py(px(9.))
-                                                    .rounded(px(6.))
-                                                    .border_1()
-                                                    .border_color(p.accent.opacity(0.26))
-                                                    .bg(p.chart_surface)
-                                                    .child(
-                                                        v_flex()
-                                                            .flex_1()
-                                                            .min_w_0()
-                                                            .gap(px(3.))
-                                                            .child(
-                                                                h_flex()
-                                                                    .items_center()
-                                                                    .gap(px(6.))
-                                                                    .min_w_0()
-                                                                    .child(
-                                                                        div()
-                                                                            .text_size(px(14.))
-                                                                            .font_weight(LABEL_WEIGHT)
-                                                                            .text_color(p.ink)
-                                                                            .truncate()
-                                                                            .child(active_node_display),
-                                                                    )
-                                                                    .when(!active_node_proto.is_empty(), |r| {
-                                                                        r.child(micro_badge(
-                                                                            active_node_proto.clone(),
-                                                                            p.accent,
-                                                                            p.accent.opacity(0.14),
-                                                                        ))
-                                                                    }),
-                                                            )
-                                                            .child(
-                                                                div()
-                                                                    .text_size(px(11.))
-                                                                    .text_color(p.faint)
-                                                                    .truncate()
-                                                                    .child(route_chain_desc),
-                                                            ),
-                                                    )
                                                     .child(
                                                         div()
-                                                            .id("dash-active-delay-pill")
-                                                            .flex_shrink_0()
-                                                            .px(px(10.))
-                                                            .py(px(3.))
-                                                            .rounded_full()
-                                                            .border_1()
-                                                            .border_color(delay_fg.opacity(0.42))
-                                                            .bg(delay_fg.opacity(0.16))
-                                                            .text_size(px(11.5))
+                                                            .text_size(px(13.))
                                                             .font_weight(LABEL_WEIGHT)
-                                                            .text_color(delay_fg)
-                                                            .when(active_node_testable, |d| {
-                                                                let hover_bg = delay_fg.opacity(0.28);
-                                                                d.cursor_pointer()
-                                                                    .hover(move |s| s.bg(hover_bg))
-                                                                    .on_click(cx.listener(
-                                                                        move |this, _, window, cx| {
-                                                                            this.test_single_node_delay(
-                                                                                active_node_for_pill_test.clone(),
-                                                                                window,
-                                                                                cx,
-                                                                            );
-                                                                        },
-                                                                    ))
-                                                            })
-                                                            .child(delay_text),
-                                                    ),
-                                            ),
-                                    )
-                                    // Direct Inline Selectors: Proxy Group + Node
-                                    .child(
-                                        h_flex()
-                                            .w_full()
-                                            .items_center()
-                                            .gap(px(8.))
-                                            .child(
-                                                v_flex()
-                                                    .w(px(156.))
-                                                    .flex_shrink_0()
-                                                    .gap(px(4.))
-                                                    .child(
-                                                        div()
-                                                            .text_size(px(11.))
-                                                            .text_color(p.faint)
-                                                            .child("代理组"),
+                                                            .text_color(p.muted)
+                                                            .child("代理模式"),
                                                     )
-                                                    .child(
-                                                        Select::new(&self.dash_group_select)
-                                                            .small()
-                                                            .placeholder("策略组..."),
-                                                    ),
+                                                    .child(micro_badge(
+                                                        self.state.gateway_mode.title(),
+                                                        p.accent,
+                                                        p.accent.opacity(0.14),
+                                                    )),
                                             )
                                             .child(
-                                                v_flex()
-                                                    .flex_1()
-                                                    .min_w_0()
-                                                    .gap(px(4.))
-                                                    .child(
+                                                h_flex()
+                                                    .w_full()
+                                                    .gap(px(6.))
+                                                    .children(modes.into_iter().map(|(mode, icon)| {
+                                                        let selected = self.state.gateway_mode == mode;
+                                                        let hover_bg = p.hover_strong;
                                                         div()
-                                                            .text_size(px(11.))
-                                                            .text_color(p.faint)
-                                                            .child("快速切换节点"),
-                                                    )
-                                                    .child(
-                                                        Select::new(&self.dash_node_select)
-                                                            .small()
-                                                            .placeholder("搜索并切换节点..."),
-                                                    ),
+                                                            .id(SharedString::from(format!("dash-mode-{mode:?}")))
+                                                            .flex_1()
+                                                            .min_w_0()
+                                                            .h(px(32.))
+                                                            .px(px(8.))
+                                                            .flex()
+                                                            .items_center()
+                                                            .justify_center()
+                                                            .gap(px(5.))
+                                                            .rounded(px(5.))
+                                                            .border_1()
+                                                            .border_color(if selected {
+                                                                p.accent.opacity(0.65)
+                                                            } else {
+                                                                p.stroke
+                                                            })
+                                                            .bg(if selected {
+                                                                p.accent.opacity(0.16)
+                                                            } else {
+                                                                p.control_face
+                                                            })
+                                                            .cursor_pointer()
+                                                            .when(!selected, |d| d.hover(move |s| s.bg(hover_bg)))
+                                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                                this.set_gateway_mode(mode, window, cx);
+                                                            }))
+                                                            .child(fluent_icon(
+                                                                icon,
+                                                                13.,
+                                                                if selected { p.accent } else { p.muted },
+                                                            ))
+                                                            .child(
+                                                                div()
+                                                                    .text_size(px(12.))
+                                                                    .font_weight(if selected {
+                                                                        LABEL_WEIGHT
+                                                                    } else {
+                                                                        FontWeight::NORMAL
+                                                                    })
+                                                                    .text_color(if selected { p.accent } else { p.ink })
+                                                                    .truncate()
+                                                                    .child(mode.title()),
+                                                            )
+                                                    })),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(px(11.5))
+                                                    .text_color(p.muted)
+                                                    .truncate()
+                                                    .child(self.state.gateway_mode.description()),
                                             ),
                                     ),
                             ),
                     )
-                    // 2. Compact Control Strip: Network Takeover (Left) + Segmented Proxy Mode (Right)
+                    // 2. Full-Width Active Node & Inline Selector Card (generous dropdown width so every group & node is 100% readable!)
                     .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .items_stretch()
+                        fluent_card(p)
                             .w_full()
                             .flex_shrink_0()
+                            .p(px(16.))
                             .gap(px(12.))
-                            // Left: Unified Network Takeover Card
                             .child(
-                                fluent_card(p)
-                                    .flex_1()
-                                    .min_w_0()
-                                    .p(px(14.))
-                                    .justify_center()
-                                    .gap(px(10.))
-                                    .child(
-                                        h_flex()
-                                            .w_full()
-                                            .items_center()
-                                            .justify_between()
-                                            .gap(px(10.))
-                                            .child(
-                                                h_flex()
-                                                    .flex_1()
-                                                    .min_w_0()
-                                                    .items_center()
-                                                    .gap(px(10.))
-                                                    .child(fluent_icon(CatalogIcon::Shield, 16., p.accent))
-                                                    .child(
-                                                        div()
-                                                            .text_size(px(13.))
-                                                            .font_weight(LABEL_WEIGHT)
-                                                            .text_color(p.ink)
-                                                            .child("系统代理"),
-                                                    )
-                                                    .child(
-                                                        div()
-                                                            .text_size(px(11.5))
-                                                            .text_color(p.faint)
-                                                            .truncate()
-                                                            .child(format!("127.0.0.1:{}", self.state.mixed_port)),
-                                                    ),
-                                            )
-                                            .child(
-                                                div().flex_shrink_0().child(
-                                                    Switch::new("dash-sys-proxy")
-                                                        .small()
-                                                        .checked(self.state.system_proxy_enabled)
-                                                        .on_click(cx.listener(|this, checked, window, cx| {
-                                                            this.toggle_system_proxy(*checked, window, cx);
-                                                        })),
-                                                ),
-                                            ),
-                                    )
-                                    .child(div().w_full().h(px(1.)).bg(p.stroke))
-                                    .child(
-                                        h_flex()
-                                            .w_full()
-                                            .items_center()
-                                            .justify_between()
-                                            .gap(px(10.))
-                                            .child(
-                                                h_flex()
-                                                    .flex_1()
-                                                    .min_w_0()
-                                                    .items_center()
-                                                    .gap(px(10.))
-                                                    .child(fluent_icon(CatalogIcon::ShieldCheck, 16., p.net))
-                                                    .child(
-                                                        div()
-                                                            .text_size(px(13.))
-                                                            .font_weight(LABEL_WEIGHT)
-                                                            .text_color(p.ink)
-                                                            .child("TUN 虚拟网卡"),
-                                                    )
-                                                    .child(
-                                                        div()
-                                                            .text_size(px(11.5))
-                                                            .text_color(p.faint)
-                                                            .truncate()
-                                                            .child(format!(
-                                                                "{} · 全机接管",
-                                                                self.state.tun_stack.to_uppercase()
-                                                            )),
-                                                    ),
-                                            )
-                                            .child(
-                                                h_flex()
-                                                    .flex_shrink_0()
-                                                    .items_center()
-                                                    .gap(px(6.))
-                                                    .when(!self.status.is_admin, |this| {
-                                                        this.child(
-                                                            fluent_tool_btn(
-                                                                "dash-elevate",
-                                                                "管理员重启",
-                                                                Some(CatalogIcon::Shield),
-                                                                false,
-                                                                p,
-                                                            )
-                                                            .h(px(24.))
-                                                            .px(px(8.))
-                                                            .text_size(px(11.))
-                                                            .on_click(cx.listener(|this, _, window, cx| {
-                                                                release_single_instance_lock();
-                                                                this.core.stop();
-                                                                if let Err(err) = relaunch_as_admin() {
-                                                                    window.push_notification(
-                                                                        Notification::error(err.to_string()),
-                                                                        cx,
-                                                                    );
-                                                                } else {
-                                                                    this.allow_close_flag.store(true, Ordering::Release);
-                                                                    this.tray.shutdown();
-                                                                    cx.quit();
-                                                                }
-                                                            })),
-                                                        )
-                                                    })
-                                                    .child({
-                                                        let hover_bg = p.hover_strong;
-                                                        div()
-                                                            .id("dash-tun-settings-btn")
-                                                            .size(px(24.))
-                                                            .rounded(px(5.))
-                                                            .border_1()
-                                                            .border_color(p.stroke)
-                                                            .bg(p.control_face)
-                                                            .flex()
-                                                            .items_center()
-                                                            .justify_center()
-                                                            .cursor_pointer()
-                                                            .hover(move |s| s.bg(hover_bg))
-                                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                                this.show_tun_modal = true;
-                                                                cx.notify();
-                                                            }))
-                                                            .child(fluent_icon(CatalogIcon::Settings, 13., p.muted))
-                                                    })
-                                                    .child(
-                                                        Switch::new("dash-tun")
-                                                            .small()
-                                                            .checked(self.status.tun_enabled)
-                                                            .on_click(cx.listener(|this, checked, window, cx| {
-                                                                this.toggle_tun_mode(*checked, window, cx);
-                                                            })),
-                                                    ),
-                                            ),
-                                    ),
-                            )
-                            // Right: Minimalist Segmented Proxy Mode Card
-                            .child(
-                                fluent_card(p)
-                                    .flex_1()
-                                    .min_w_0()
-                                    .p(px(14.))
+                                h_flex()
+                                    .w_full()
+                                    .items_center()
                                     .justify_between()
                                     .gap(px(10.))
                                     .child(
                                         h_flex()
-                                            .w_full()
                                             .items_center()
-                                            .justify_between()
+                                            .gap(px(8.))
+                                            .min_w_0()
+                                            .child(fluent_icon(CatalogIcon::Wifi, 16., p.net))
                                             .child(
                                                 div()
-                                                    .text_size(px(13.))
+                                                    .text_size(px(14.))
                                                     .font_weight(LABEL_WEIGHT)
-                                                    .text_color(p.muted)
-                                                    .child("代理模式"),
+                                                    .text_color(p.ink)
+                                                    .child("当前节点"),
                                             )
                                             .child(micro_badge(
-                                                self.state.gateway_mode.title(),
-                                                p.accent,
-                                                p.accent.opacity(0.14),
+                                                route_chain_desc.clone(),
+                                                p.muted,
+                                                p.layer_strong,
                                             )),
                                     )
                                     .child(
                                         h_flex()
-                                            .w_full()
+                                            .flex_shrink_0()
+                                            .items_center()
                                             .gap(px(6.))
-                                            .children(modes.into_iter().map(|(mode, icon)| {
-                                                let selected = self.state.gateway_mode == mode;
-                                                let hover_bg = p.hover_strong;
+                                            .child(
+                                                fluent_tool_btn(
+                                                    "dash-sort-delay",
+                                                    if self.sort_nodes_by_delay {
+                                                        "按延迟排序: 开"
+                                                    } else {
+                                                        "按延迟排序"
+                                                    },
+                                                    Some(CatalogIcon::ArrowUpDown),
+                                                    self.sort_nodes_by_delay,
+                                                    p,
+                                                )
+                                                .h(px(28.))
+                                                .px(px(10.))
+                                                .text_size(px(12.))
+                                                .on_click(cx.listener(|this, _, window, cx| {
+                                                    this.sort_nodes_by_delay = !this.sort_nodes_by_delay;
+                                                    this.sync_dashboard_selects(window, cx);
+                                                    cx.notify();
+                                                })),
+                                            )
+                                            .child(
+                                                fluent_tool_btn(
+                                                    "dash-test-group",
+                                                    if self.is_testing_delays {
+                                                        "并发测速中..."
+                                                    } else {
+                                                        "测速本组"
+                                                    },
+                                                    Some(CatalogIcon::Zap),
+                                                    false,
+                                                    p,
+                                                )
+                                                .h(px(28.))
+                                                .px(px(10.))
+                                                .text_size(px(12.))
+                                                .on_click(cx.listener(move |this, _, window, cx| {
+                                                    this.test_all_delays(
+                                                        active_group_for_test.clone(),
+                                                        window,
+                                                        cx,
+                                                    );
+                                                })),
+                                            )
+                                            .child(
+                                                fluent_tool_btn(
+                                                    "dash-go-proxies",
+                                                    "全部代理",
+                                                    Some(CatalogIcon::ChevronRight),
+                                                    false,
+                                                    p,
+                                                )
+                                                .h(px(28.))
+                                                .px(px(10.))
+                                                .text_size(px(12.))
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.active_page = NavPage::Proxies;
+                                                    cx.notify();
+                                                })),
+                                            ),
+                                    ),
+                            )
+                            // Highlighted Active Node Strip
+                            .child(
+                                h_flex()
+                                    .w_full()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(px(12.))
+                                    .px(px(12.))
+                                    .py(px(10.))
+                                    .rounded(px(6.))
+                                    .border_1()
+                                    .border_color(p.accent.opacity(0.28))
+                                    .bg(p.chart_surface)
+                                    .child(
+                                        h_flex()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .items_center()
+                                            .gap(px(8.))
+                                            .child(
                                                 div()
-                                                    .id(SharedString::from(format!("dash-mode-{mode:?}")))
-                                                    .flex_1()
-                                                    .min_w_0()
-                                                    .h(px(32.))
-                                                    .px(px(8.))
-                                                    .flex()
-                                                    .items_center()
-                                                    .justify_center()
-                                                    .gap(px(5.))
-                                                    .rounded(px(5.))
-                                                    .border_1()
-                                                    .border_color(if selected {
-                                                        p.accent.opacity(0.65)
-                                                    } else {
-                                                        p.stroke
-                                                    })
-                                                    .bg(if selected {
-                                                        p.accent.opacity(0.16)
-                                                    } else {
-                                                        p.control_face
-                                                    })
-                                                    .cursor_pointer()
-                                                    .when(!selected, |d| d.hover(move |s| s.bg(hover_bg)))
-                                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                                        this.set_gateway_mode(mode, window, cx);
-                                                    }))
-                                                    .child(fluent_icon(
-                                                        icon,
-                                                        13.,
-                                                        if selected { p.accent } else { p.muted },
-                                                    ))
-                                                    .child(
-                                                        div()
-                                                            .text_size(px(12.))
-                                                            .font_weight(if selected {
-                                                                LABEL_WEIGHT
-                                                            } else {
-                                                                FontWeight::NORMAL
-                                                            })
-                                                            .text_color(if selected { p.accent } else { p.ink })
-                                                            .truncate()
-                                                            .child(mode.title()),
-                                                    )
-                                            })),
+                                                    .text_size(px(15.))
+                                                    .font_weight(LABEL_WEIGHT)
+                                                    .text_color(p.ink)
+                                                    .truncate()
+                                                    .child(active_node_display),
+                                            )
+                                            .when(!active_node_proto.is_empty(), |r| {
+                                                r.child(micro_badge(
+                                                    active_node_proto.clone(),
+                                                    p.accent,
+                                                    p.accent.opacity(0.14),
+                                                ))
+                                            }),
                                     )
                                     .child(
                                         div()
-                                            .text_size(px(11.5))
-                                            .text_color(p.muted)
-                                            .truncate()
-                                            .child(self.state.gateway_mode.description()),
+                                            .id("dash-active-delay-pill")
+                                            .flex_shrink_0()
+                                            .px(px(11.))
+                                            .py(px(4.))
+                                            .rounded_full()
+                                            .border_1()
+                                            .border_color(delay_fg.opacity(0.45))
+                                            .bg(delay_fg.opacity(0.16))
+                                            .text_size(px(12.))
+                                            .font_weight(LABEL_WEIGHT)
+                                            .text_color(delay_fg)
+                                            .when(active_node_testable, |d| {
+                                                let hover_bg = delay_fg.opacity(0.28);
+                                                d.cursor_pointer()
+                                                    .hover(move |s| s.bg(hover_bg))
+                                                    .on_click(cx.listener(
+                                                        move |this, _, window, cx| {
+                                                            this.test_single_node_delay(
+                                                                active_node_for_pill_test.clone(),
+                                                                window,
+                                                                cx,
+                                                            );
+                                                        },
+                                                    ))
+                                            })
+                                            .child(delay_text),
+                                    ),
+                            )
+                            // Spacious Full-Width Inline Selectors (280px Group + ~620px Node)
+                            .child(
+                                h_flex()
+                                    .w_full()
+                                    .items_center()
+                                    .gap(px(12.))
+                                    .child(
+                                        v_flex()
+                                            .w(px(280.))
+                                            .flex_shrink_0()
+                                            .gap(px(5.))
+                                            .child(
+                                                div()
+                                                    .text_size(px(11.5))
+                                                    .text_color(p.muted)
+                                                    .child("代理组"),
+                                            )
+                                            .child(
+                                                Select::new(&self.dash_group_select)
+                                                    .placeholder("选择代理组..."),
+                                            ),
+                                    )
+                                    .child(
+                                        v_flex()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .gap(px(5.))
+                                            .child(
+                                                div()
+                                                    .text_size(px(11.5))
+                                                    .text_color(p.muted)
+                                                    .child("快速切换节点（支持搜索与延迟显示）"),
+                                            )
+                                            .child(
+                                                Select::new(&self.dash_node_select)
+                                                    .placeholder("搜索并切换当前代理组节点..."),
+                                            ),
                                     ),
                             ),
                     )
-                    // 3. Real-time Traffic Monitor Strip (Moved below subscription & controls)
+                    // 3. Real-time Traffic Monitor Strip (Spacious comfortable height, placed below subscription & node)
                     .child(
                         div()
                             .flex()
@@ -3872,8 +3867,8 @@ impl AppRouterView {
                                 fluent_card(p)
                                     .flex_1()
                                     .min_w_0()
-                                    .h(px(108.))
-                                    .p(px(14.))
+                                    .h(px(130.))
+                                    .p(px(16.))
                                     .justify_between()
                                     .child(
                                         h_flex()
@@ -3882,20 +3877,24 @@ impl AppRouterView {
                                             .justify_between()
                                             .gap(px(8.))
                                             .child(
-                                                h_flex()
-                                                    .items_center()
-                                                    .gap(px(8.))
-                                                    .child(fluent_icon(CatalogIcon::ArrowDown, 14., p.download))
+                                                v_flex()
+                                                    .gap(px(2.))
                                                     .child(
-                                                        div()
-                                                            .text_size(px(12.5))
-                                                            .text_color(p.muted)
-                                                            .child("实时下载"),
+                                                        h_flex()
+                                                            .items_center()
+                                                            .gap(px(6.))
+                                                            .child(fluent_icon(CatalogIcon::ArrowDown, 14., p.download))
+                                                            .child(
+                                                                div()
+                                                                    .text_size(px(12.5))
+                                                                    .text_color(p.muted)
+                                                                    .child("实时下载"),
+                                                            ),
                                                     )
                                                     .child(
                                                         div()
                                                             .font_family(display_font(cx))
-                                                            .text_size(px(18.))
+                                                            .text_size(px(22.))
                                                             .font_weight(LABEL_WEIGHT)
                                                             .text_color(p.download)
                                                             .child(format_speed(self.download_speed_bps)),
@@ -3903,7 +3902,7 @@ impl AppRouterView {
                                             )
                                             .child(
                                                 div()
-                                                    .text_size(px(11.5))
+                                                    .text_size(px(12.))
                                                     .text_color(p.faint)
                                                     .child(format!("累计 {}", format_bytes(self.status.download_total))),
                                             ),
@@ -3914,8 +3913,8 @@ impl AppRouterView {
                                 fluent_card(p)
                                     .flex_1()
                                     .min_w_0()
-                                    .h(px(108.))
-                                    .p(px(14.))
+                                    .h(px(130.))
+                                    .p(px(16.))
                                     .justify_between()
                                     .child(
                                         h_flex()
@@ -3924,20 +3923,24 @@ impl AppRouterView {
                                             .justify_between()
                                             .gap(px(8.))
                                             .child(
-                                                h_flex()
-                                                    .items_center()
-                                                    .gap(px(8.))
-                                                    .child(fluent_icon(CatalogIcon::ArrowUp, 14., p.upload))
+                                                v_flex()
+                                                    .gap(px(2.))
                                                     .child(
-                                                        div()
-                                                            .text_size(px(12.5))
-                                                            .text_color(p.muted)
-                                                            .child("实时上传"),
+                                                        h_flex()
+                                                            .items_center()
+                                                            .gap(px(6.))
+                                                            .child(fluent_icon(CatalogIcon::ArrowUp, 14., p.upload))
+                                                            .child(
+                                                                div()
+                                                                    .text_size(px(12.5))
+                                                                    .text_color(p.muted)
+                                                                    .child("实时上传"),
+                                                            ),
                                                     )
                                                     .child(
                                                         div()
                                                             .font_family(display_font(cx))
-                                                            .text_size(px(18.))
+                                                            .text_size(px(22.))
                                                             .font_weight(LABEL_WEIGHT)
                                                             .text_color(p.upload)
                                                             .child(format_speed(self.upload_speed_bps)),
@@ -3949,7 +3952,7 @@ impl AppRouterView {
                                                     .gap(px(8.))
                                                     .child(
                                                         div()
-                                                            .text_size(px(11.5))
+                                                            .text_size(px(12.))
                                                             .text_color(p.faint)
                                                             .child(format!("累计 {}", format_bytes(self.status.upload_total))),
                                                     )

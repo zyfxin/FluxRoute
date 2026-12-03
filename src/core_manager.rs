@@ -594,12 +594,35 @@ impl CoreProcessManager {
     }
 
     pub fn stop(&self) {
+        // 1. Gracefully disable TUN first so Mihomo tears down the Wintun virtual NIC,
+        //    removes auto-route entries, and restores Windows DNS cleanly before process exit.
+        let client = MihomoPipeClient::new(STANDALONE_PIPE_NAME, None);
+        if self.is_running() || client.ping() {
+            if client.is_tun_enabled().unwrap_or(true) && client.set_tun_enabled(false).is_ok() {
+                for _ in 0..20 {
+                    if client.is_tun_enabled() == Some(false) {
+                        break;
+                    }
+                    thread::sleep(Duration::from_millis(60));
+                }
+                // Brief settle so Windows finishes destroying the Wintun device handle
+                thread::sleep(Duration::from_millis(150));
+            }
+            let _ = client.close_all_connections();
+        }
+
+        // 2. Terminate our managed child process
         if let Ok(mut guard) = self.child.lock()
             && let Some(mut ch) = guard.take()
         {
             let _ = ch.kill();
             let _ = ch.wait();
-            self.push_log("[Core] 已停止 Mihomo 内核");
+            self.push_log("[Core] 已关闭虚拟网卡并停止 Mihomo 内核");
+        }
+
+        // 3. Reclaim any orphaned FluxRoute mihomo.exe so nothing lingers after exit
+        if let Some(bin) = self.core_binary_path().or_else(find_mihomo_binary) {
+            let _ = cleanup_orphaned_fluxroute_cores(&bin);
         }
     }
 }
