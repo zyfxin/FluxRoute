@@ -115,21 +115,42 @@ pub fn restore_window_from_tray(main_hwnd: isize) {
     let _ = main_hwnd;
 }
 
+/// Acquires the single-instance mutex. Returns `true` if this is the primary instance,
+/// or `false` if another FluxRoute is already running (in which case its window is brought to front).
+pub fn acquire_single_instance_or_focus_existing() -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        win_impl::acquire_single_instance_or_focus()
+    }
+    #[cfg(not(target_os = "windows"))]
+    true
+}
+
+/// Releases the single-instance mutex early (used right before elevating as Admin or applying updates).
+pub fn release_single_instance_lock() {
+    #[cfg(target_os = "windows")]
+    win_impl::release_single_instance_mutex();
+}
+
 #[cfg(target_os = "windows")]
 mod win_impl {
     use std::ffi::c_void;
     use std::sync::atomic::{AtomicIsize, Ordering};
     use std::sync::{Arc, Mutex, mpsc};
 
-    use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM};
+    use windows::Win32::Foundation::{
+        CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT,
+        POINT, WPARAM,
+    };
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::System::Threading::CreateMutexW;
     use windows::Win32::UI::Shell::{
         NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
         Shell_NotifyIconW,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyMenu,
-        DestroyWindow, DispatchMessageW, GWLP_USERDATA, GetCursorPos, GetMessageW,
+        DestroyWindow, DispatchMessageW, FindWindowW, GWLP_USERDATA, GetCursorPos, GetMessageW,
         GetWindowLongPtrW, HICON, IDI_APPLICATION, IMAGE_ICON, IsIconic, LR_DEFAULTCOLOR,
         LoadIconW, LoadImageW, MF_CHECKED, MF_GRAYED, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, MSG,
         PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SW_HIDE, SW_RESTORE,
@@ -140,6 +161,39 @@ mod win_impl {
         WS_OVERLAPPED,
     };
     use windows::core::{PCWSTR, w};
+
+    static SINGLE_INSTANCE_HANDLE: AtomicIsize = AtomicIsize::new(0);
+
+    pub fn acquire_single_instance_or_focus() -> bool {
+        unsafe {
+            let Ok(handle) = CreateMutexW(None, false, w!("Local\\FluxRoute_SingleInstance_Mutex"))
+            else {
+                return true;
+            };
+            if GetLastError() == ERROR_ALREADY_EXISTS {
+                let _ = CloseHandle(handle);
+                if let Ok(hwnd) = FindWindowW(PCWSTR::null(), w!("FluxRoute · 智能代理路由"))
+                    && !hwnd.is_invalid()
+                {
+                    let _ = ShowWindow(hwnd, SW_SHOW);
+                    let _ = ShowWindow(hwnd, SW_RESTORE);
+                    let _ = SetForegroundWindow(hwnd);
+                }
+                return false;
+            }
+            SINGLE_INSTANCE_HANDLE.store(handle.0 as isize, Ordering::Release);
+            true
+        }
+    }
+
+    pub fn release_single_instance_mutex() {
+        let raw = SINGLE_INSTANCE_HANDLE.swap(0, Ordering::AcqRel);
+        if raw != 0 {
+            unsafe {
+                let _ = CloseHandle(HANDLE(raw as *mut c_void));
+            }
+        }
+    }
 
     use super::{TrayCommand, TraySnapshot};
     use crate::models::GatewayMode;

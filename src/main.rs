@@ -113,6 +113,10 @@ fn main() {
         std::process::exit(run_self_check());
     }
 
+    if !tray_win::acquire_single_instance_or_focus_existing() {
+        return;
+    }
+
     let core = Arc::new(CoreProcessManager::new());
     let core_for_ui = core.clone();
 
@@ -152,4 +156,5 @@ fn main() {
         let _ = sys_proxy::set_windows_system_proxy(false, st.mixed_port);
     }
     core.stop();
+    tray_win::release_single_instance_lock();
 }

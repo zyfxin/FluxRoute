@@ -190,6 +190,35 @@ pub fn build_standalone_config_yaml(
         Value::Mapping(profile_cfg),
     );
 
+    // Ensure fresh installs automatically download GeoIP/GeoSite/MMDB/ASN without needing Clash Verge
+    let geox_key = Value::String("geox-url".to_string());
+    if !root_map.contains_key(&geox_key) {
+        let mut geox = Mapping::new();
+        geox.insert(
+            Value::String("geoip".to_string()),
+            Value::String("https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geoip.dat".to_string()),
+        );
+        geox.insert(
+            Value::String("geosite".to_string()),
+            Value::String("https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geosite.dat".to_string()),
+        );
+        geox.insert(
+            Value::String("mmdb".to_string()),
+            Value::String("https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/country.mmdb".to_string()),
+        );
+        geox.insert(
+            Value::String("asn".to_string()),
+            Value::String("https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/GeoLite2-ASN.mmdb".to_string()),
+        );
+        root_map.insert(geox_key, Value::Mapping(geox));
+    }
+    root_map
+        .entry(Value::String("geo-auto-update".to_string()))
+        .or_insert(Value::Bool(true));
+    root_map
+        .entry(Value::String("geo-update-interval".to_string()))
+        .or_insert(Value::Number(168.into()));
+
     let tun_stack = match state.tun_stack.as_str() {
         "gvisor" | "system" | "mixed" => state.tun_stack.as_str(),
         _ => "gvisor",
@@ -198,6 +227,10 @@ pub fn build_standalone_config_yaml(
     tun_cfg.insert(
         Value::String("enable".to_string()),
         Value::Bool(state.tun_enabled),
+    );
+    tun_cfg.insert(
+        Value::String("device".to_string()),
+        Value::String("FluxRoute".to_string()),
     );
     tun_cfg.insert(
         Value::String("stack".to_string()),
@@ -249,6 +282,11 @@ nameserver:
             Value::String("enhanced-mode".to_string()),
             Value::String(dns_mode.to_string()),
         );
+        // Strip deprecated `fallback-filter.geosite` from third-party subscriptions so Mihomo stays warning-free
+        let ff_key = Value::String("fallback-filter".to_string());
+        if let Some(Value::Mapping(ff_map)) = dns_map.get_mut(&ff_key) {
+            ff_map.remove(&Value::String("geosite".to_string()));
+        }
     }
 
     // Merge proxies from active profile + aggregated extra subscriptions
@@ -283,6 +321,31 @@ nameserver:
         .and_then(|v| v.as_sequence())
         .cloned()
         .unwrap_or_default();
+
+    // Upgrade legacy plain-HTTP health-check URLs inside subscriptions to HTTPS for reliability & zero warnings
+    let url_key = Value::String("url".to_string());
+    for g in &mut groups_seq {
+        if let Some(Value::Mapping(gmap)) = Some(g)
+            && let Some(Value::String(u)) = gmap.get_mut(&url_key)
+            && u.starts_with("http://")
+        {
+            *u = "https://www.gstatic.com/generate_204".to_string();
+        }
+    }
+    if let Some(Value::Mapping(providers_map)) =
+        root_map.get_mut(&Value::String("proxy-providers".to_string()))
+    {
+        for (_, prov_val) in providers_map.iter_mut() {
+            if let Value::Mapping(pmap) = prov_val
+                && let Some(Value::Mapping(hc)) =
+                    pmap.get_mut(&Value::String("health-check".to_string()))
+                && let Some(Value::String(u)) = hc.get_mut(&url_key)
+                && u.starts_with("http://")
+            {
+                *u = "https://www.gstatic.com/generate_204".to_string();
+            }
+        }
+    }
 
     let has_agg_group = groups_seq.iter().any(|g| {
         g.get("name")

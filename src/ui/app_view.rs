@@ -18,7 +18,10 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use crate::core_manager::{CoreProcessManager, core_config_path, core_data_dir, pipe_client};
+use crate::core_manager::{
+    CoreProcessManager, core_config_path, core_data_dir, download_official_mihomo_core_with_hook,
+    pipe_client,
+};
 use crate::models::{
     AppRuleEntry, DEFAULT_PROXY_BYPASS, DiscoveredProcessInfo, GatewayMode, LiveConnectionInfo,
     MihomoStatus, ProxyNodeInfo, RouterProfileState, SubscriptionRecord, SystemHostInfo,
@@ -38,7 +41,8 @@ use crate::sys_proxy::{
     set_windows_system_proxy_with_bypass,
 };
 use crate::tray_win::{
-    TrayCommand, TrayController, TraySnapshot, hide_window_to_tray, restore_window_from_tray,
+    TrayCommand, TrayController, TraySnapshot, hide_window_to_tray, release_single_instance_lock,
+    restore_window_from_tray,
 };
 use crate::updater::{
     CURRENT_VERSION, GITHUB_RELEASES_URL, GITHUB_REPO, GITHUB_REPO_URL, UpdateInfo,
@@ -302,6 +306,7 @@ pub struct AppRouterView {
     is_testing_delays: bool,
     is_checking_update: bool,
     is_downloading_update: bool,
+    is_downloading_core: bool,
     update_info: Option<UpdateInfo>,
     show_bypass_modal: bool,
     show_tun_modal: bool,
@@ -573,6 +578,7 @@ impl AppRouterView {
             is_testing_delays: false,
             is_checking_update: false,
             is_downloading_update: false,
+            is_downloading_core: false,
             update_info: None,
             show_bypass_modal: false,
             show_tun_modal: false,
@@ -763,7 +769,59 @@ impl AppRouterView {
             let _ = crate::sys_proxy::set_windows_system_proxy(false, self.state.mixed_port);
         }
         self.core.stop();
+        release_single_instance_lock();
         cx.quit();
+    }
+
+    fn download_mihomo_core_async(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_downloading_core {
+            return;
+        }
+        self.is_downloading_core = true;
+        window.push_notification(
+            Notification::info("正在从 MetaCubeX/mihomo 下载最新官方内核..."),
+            cx,
+        );
+        cx.notify();
+
+        let proxy_port = if self.status.is_connected || self.core.is_running() {
+            Some(self.state.mixed_port)
+        } else {
+            None
+        };
+        let core = self.core.clone();
+        let task = cx.background_executor().spawn(async move {
+            download_official_mihomo_core_with_hook(proxy_port, || {
+                core.stop();
+            })
+        });
+
+        cx.spawn_in(window, async move |this, cx| {
+            let res = task.await;
+            _ = this.update_in(cx, |this, window, cx| {
+                this.is_downloading_core = false;
+                match res {
+                    Ok((path, tag)) => {
+                        this.state.custom_core_path = None;
+                        let _ = save_state(&this.state);
+                        this.core.set_custom_core_path(Some(path));
+                        window.push_notification(
+                            Notification::success(format!("已安装官方 Mihomo 内核 {tag}，正在重启生效")),
+                            cx,
+                        );
+                        this.boot_core_and_refresh(window, cx);
+                    }
+                    Err(err) => {
+                        window.push_notification(
+                            Notification::error(format!("下载 Mihomo 内核失败：{err}")),
+                            cx,
+                        );
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn start_tray_command_poller(
@@ -3501,6 +3559,8 @@ impl AppRouterView {
                                                             .px(px(10.))
                                                             .text_size(px(12.))
                                                             .on_click(cx.listener(|this, _, window, cx| {
+                                                                release_single_instance_lock();
+                                                                this.core.stop();
                                                                 if let Err(err) = relaunch_as_admin() {
                                                                     window.push_notification(
                                                                         Notification::error(err.to_string()),
@@ -6432,6 +6492,25 @@ impl AppRouterView {
                                             .child(
                                                 h_flex()
                                                     .gap(px(6.))
+                                                    .child(
+                                                        fluent_tool_btn(
+                                                            "set-download-core",
+                                                            if self.is_downloading_core {
+                                                                "下载内核中..."
+                                                            } else {
+                                                                "下载官方内核"
+                                                            },
+                                                            Some(CatalogIcon::ArrowDown),
+                                                            false,
+                                                            p,
+                                                        )
+                                                        .h(px(28.))
+                                                        .px(px(10.))
+                                                        .text_size(px(12.))
+                                                        .on_click(cx.listener(|this, _, window, cx| {
+                                                            this.download_mihomo_core_async(window, cx);
+                                                        })),
+                                                    )
                                                     .child(
                                                         fluent_tool_btn(
                                                             "set-pick-core",

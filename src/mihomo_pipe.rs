@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use crate::models::{LiveConnectionInfo, MihomoStatus, ProxyNodeInfo};
 
-const DELAY_TEST_URL: &str = "http://www.gstatic.com/generate_204";
+const DELAY_TEST_URL: &str = "https://www.gstatic.com/generate_204";
 const ERROR_PIPE_BUSY: i32 = 231;
 
 #[derive(Debug, Clone)]
