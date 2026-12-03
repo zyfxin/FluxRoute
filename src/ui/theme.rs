@@ -407,10 +407,52 @@ pub fn apply(mode: ThemeMode, window: Option<&mut Window>, cx: &mut App) {
     theme.colors.switch_thumb = if dark { rgb(0x1b1c22).into() } else { white() };
     theme.colors.title_bar = transparent_black();
     theme.colors.title_bar_border = p.stroke.opacity(0.);
+    // Sleek Windows 11 Fluent scrollbar: transparent track, subtle translucent thumb, fade on hover/scroll
+    theme.colors.scrollbar = transparent_black();
+    theme.colors.scrollbar_thumb = if dark {
+        rgba_hex(0xffffff, 0.22)
+    } else {
+        rgba_hex(0x000000, 0.22)
+    };
+    theme.colors.scrollbar_thumb_hover = if dark {
+        rgba_hex(0xffffff, 0.42)
+    } else {
+        rgba_hex(0x000000, 0.40)
+    };
+    theme.scrollbar_mode = gpui_kit::component::scroll::ScrollbarMode::Hover;
     theme.radius = px(6.);
     theme.radius_lg = px(8.);
     theme.tokens = theme.colors.into();
+    let thumb_rest = theme.tokens.scrollbar_thumb;
+    let thumb_hover = theme.tokens.scrollbar_thumb_hover;
     Theme::sync_base(cx);
+    {
+        let base = gpui_kit::base::Theme::global_mut(cx);
+        base.scrollbar = base.scrollbar.clone().with_styles(
+            gpui_kit::base::ScrollbarStyles::default()
+                .track(|s| s.bg(transparent_black()))
+                .track_hover(|s| s.bg(transparent_black()))
+                .track_active(|s| s.bg(transparent_black()))
+                .thumb(move |s| {
+                    s.bg(thumb_rest)
+                        .width(px(4.))
+                        .inset(px(3.))
+                        .radius(px(99.))
+                })
+                .thumb_hover(move |s| {
+                    s.bg(thumb_hover)
+                        .width(px(6.))
+                        .inset(px(3.))
+                        .radius(px(99.))
+                })
+                .thumb_active(move |s| {
+                    s.bg(thumb_hover)
+                        .width(px(6.))
+                        .inset(px(3.))
+                        .radius(px(99.))
+                }),
+        );
+    }
     cx.refresh_windows();
 }
 

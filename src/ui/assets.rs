@@ -80,7 +80,7 @@ pub struct AppAssets;
 
 impl AssetSource for AppAssets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
-        if path == "vr/logo.svg" {
+        if path == "fluxroute/logo.svg" {
             return Ok(Some(Cow::Borrowed(LOGO_SVG_BYTES)));
         }
         if let Some(inner) = path.strip_prefix(STROKED_PREFIX) {
@@ -97,8 +97,8 @@ impl AssetSource for AppAssets {
     fn list(&self, path: &str) -> Result<Vec<SharedString>> {
         let mut paths = ProductIcons.list(path)?;
         paths.extend(gpui_kit::assets::Assets.list(path)?);
-        if "vr/logo.svg".starts_with(path) {
-            paths.push("vr/logo.svg".into());
+        if "fluxroute/logo.svg".starts_with(path) {
+            paths.push("fluxroute/logo.svg".into());
         }
         paths.sort();
         paths.dedup();

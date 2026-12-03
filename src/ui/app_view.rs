@@ -2208,7 +2208,8 @@ impl Render for AppRouterView {
                                     .min_h_0()
                                     .overflow_hidden()
                                     .bg(p.workspace_bg)
-                                    .px(px(16.))
+                                    .pl(px(16.))
+                                    .pr(px(12.))
                                     .pt(px(4.))
                                     .pb(px(12.))
                                     .gap(px(12.))
@@ -3049,6 +3050,7 @@ impl AppRouterView {
                     .id("dashboard-scroll")
                     .size_full()
                     .overflow_y_scrollbar()
+                    .pr(px(12.))
                     .gap(px(14.))
                     .pb(px(8.))
                     // 1. Argus-style 4-column Vitals Strip (uniform height & alignment across all 4 cards)
@@ -4419,6 +4421,7 @@ impl AppRouterView {
                             .id("proxies-grid-scroll")
                             .size_full()
                             .overflow_y_scrollbar()
+                            .pr(px(12.))
                             .child(
                                 div()
                                     .flex()
@@ -4726,6 +4729,7 @@ impl AppRouterView {
                             .id("rules-list-scroll")
                             .size_full()
                             .overflow_y_scrollbar()
+                            .pr(px(12.))
                             .gap(px(8.))
                             .pb(px(8.))
                             .children(rows)
@@ -4963,6 +4967,7 @@ impl AppRouterView {
                             .id("subs-list-scroll")
                             .size_full()
                             .overflow_y_scrollbar()
+                            .pr(px(12.))
                             .gap(px(8.))
                             .pb(px(8.))
                             .children(self.subscriptions.iter().map(|sub| {
@@ -5324,6 +5329,7 @@ impl AppRouterView {
                                     .id("procs-table-scroll")
                                     .size_full()
                                     .overflow_y_scrollbar()
+                                    .pr(px(10.))
                                     .children(filtered.into_iter().map(|proc| {
                                         let already_added = self.state.rules.iter().any(|r| {
                                             r.process_name.eq_ignore_ascii_case(&proc.process_name)
@@ -5569,6 +5575,7 @@ impl AppRouterView {
                                     .id("conns-table-scroll")
                                     .size_full()
                                     .overflow_y_scrollbar()
+                                    .pr(px(10.))
                                     .children(filtered.into_iter().map(|conn| {
                                         let conn_id = conn.id.clone();
                                         let hover = p.hover;
@@ -5810,6 +5817,7 @@ impl AppRouterView {
                                     .id("logs-scroll")
                                     .size_full()
                                     .overflow_y_scrollbar()
+                                    .pr(px(10.))
                                     .gap(px(3.))
                                     .font_family(mono_font(cx))
                                     .children(filtered.into_iter().map(|line| {
@@ -5865,6 +5873,7 @@ impl AppRouterView {
                     .id("settings-scroll")
                     .size_full()
                     .overflow_y_scrollbar()
+                    .pr(px(12.))
                     .gap(px(12.))
                     .pb(px(12.))
                     // 1. Mihomo Core & Network Parameters

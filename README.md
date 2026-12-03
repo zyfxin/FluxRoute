@@ -1,4 +1,8 @@
-# FluxRoute
+<p align="center">
+  <img src="resources/logo.png" width="96" height="96" alt="FluxRoute Logo" />
+</p>
+
+<h1 align="center">FluxRoute</h1>
 
 > 基于 **Rust + GPUI + Mihomo** 打造的独立 Windows 11 原生 Mica 多订阅智能代理网关，专注**按进程锁定固定出口节点**与极致流畅的原生桌面体验。
 

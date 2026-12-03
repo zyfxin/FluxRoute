@@ -42,13 +42,16 @@ fn main() {
         offset += png.len() as u32;
     }
 
-    for (_, png) in &frames {
+    for (dim, png) in &frames {
+        if *dim == 256 {
+            fs::write(Path::new("resources/logo.png"), png).expect("write resources/logo.png");
+        }
         ico.extend_from_slice(png);
     }
 
     fs::write(Path::new("resources/icon.ico"), &ico).expect("write resources/icon.ico");
     println!(
-        "Generated resources/icon.ico ({} bytes, {} resolutions)",
+        "Generated resources/icon.ico ({} bytes, {} resolutions) and resources/logo.png",
         ico.len(),
         frames.len()
     );
