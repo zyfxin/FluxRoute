@@ -45,8 +45,8 @@ use crate::tray_win::{
     restore_window_from_tray,
 };
 use crate::updater::{
-    CURRENT_VERSION, GITHUB_RELEASES_URL, GITHUB_REPO, GITHUB_REPO_URL, UpdateInfo,
-    check_github_update, download_and_stage_update, launch_windows_self_update,
+    CURRENT_VERSION, GITHUB_RELEASES_URL, GITHUB_REPO_URL, UpdateInfo, check_github_update,
+    download_and_stage_update, launch_windows_self_update,
 };
 use crate::ui::assets::{brand_logo, fluent_icon};
 use crate::ui::theme::{
@@ -82,7 +82,7 @@ impl NavPage {
 
     fn subtitle(self) -> &'static str {
         match self {
-            Self::Dashboard => "节点快速切换、实时流量监控、系统与客户端运行状态总览",
+            Self::Dashboard => "当前订阅与套餐、节点切换、网络接管与实时流量监控",
             Self::Proxies => "跨全部订阅节点浏览、并发延迟测速与策略组出口切换",
             Self::AppRules => "为指定进程锁定任意订阅的固定出口节点，优先级最高",
             Self::Subscriptions => "点击任意订阅卡片即可切换为主订阅，支持跨订阅节点聚合",
@@ -976,13 +976,16 @@ impl AppRouterView {
         .detach();
     }
 
-    fn active_subscription_name(&self) -> Option<String> {
+    fn active_subscription_record(&self) -> Option<&SubscriptionRecord> {
         let id = self.state.active_subscription_id.as_deref();
         self.subscriptions
             .iter()
             .find(|s| Some(s.id.as_str()) == id)
             .or_else(|| self.subscriptions.first())
-            .map(|s| s.name.clone())
+    }
+
+    fn active_subscription_name(&self) -> Option<String> {
+        self.active_subscription_record().map(|s| s.name.clone())
     }
 
     fn switch_active_subscription(
@@ -2139,6 +2142,41 @@ fn format_uptime(total_secs: u64) -> String {
     }
 }
 
+/// Formats a Unix timestamp (seconds) as `到期 YYYY-MM-DD (剩 N 天)` without external date crates.
+fn format_expire_summary(expire_ts: u64) -> (String, bool) {
+    if expire_ts == 0 {
+        return ("长期有效".to_string(), false);
+    }
+    // Convert Unix days (UTC+8) to Gregorian calendar date (Howard Hinnant's civil_from_days)
+    let local_ts = expire_ts.saturating_add(8 * 3600);
+    let z = (local_ts / 86400) as i64 + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = if m <= 2 { y + 1 } else { y };
+    let date_str = format!("{y:04}-{m:02}-{d:02}");
+
+    let now_ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    if expire_ts <= now_ts {
+        (format!("已过期 ({date_str})"), true)
+    } else {
+        let rem_days = (expire_ts - now_ts) / 86400;
+        if rem_days > 3650 {
+            ("长期有效".to_string(), false)
+        } else {
+            (format!("{date_str} · 剩 {rem_days} 天"), rem_days <= 7)
+        }
+    }
+}
+
 fn render_sparkline(samples: &VecDeque<u64>, color: Hsla, p: &ArgusPalette) -> Div {
     let max_val = samples.iter().copied().max().unwrap_or(0).max(1024);
     h_flex()
@@ -3007,22 +3045,6 @@ impl AppRouterView {
             .filter(|x| !x.is_builtin && !x.is_group)
             .count();
         let enabled_rules = self.state.rules.iter().filter(|r| r.enabled).count();
-        let total_rules = self.state.rules.len();
-        let agg_subs_count = self
-            .subscriptions
-            .iter()
-            .filter(|s| s.include_in_aggregation)
-            .count();
-        let sub_ratio = if self.subscriptions.is_empty() {
-            0.0_f32
-        } else {
-            (agg_subs_count as f32 / self.subscriptions.len() as f32).clamp(0.08, 1.0)
-        };
-        let rule_ratio = if total_rules == 0 {
-            0.0_f32
-        } else {
-            (enabled_rules as f32 / total_rules as f32).clamp(0.08, 1.0)
-        };
         let modes = [
             (GatewayMode::Rule, CatalogIcon::SlidersHorizontal),
             (GatewayMode::Global, CatalogIcon::Globe),
@@ -3030,9 +3052,38 @@ impl AppRouterView {
             (GatewayMode::Direct, CatalogIcon::Wifi),
         ];
 
-        let active_sub = self
-            .active_subscription_name()
-            .unwrap_or_else(|| "尚未选择".to_string());
+        let active_sub_rec = self.active_subscription_record().cloned();
+        let active_sub = active_sub_rec
+            .as_ref()
+            .map(|s| s.name.clone())
+            .unwrap_or_else(|| "尚未添加订阅".to_string());
+        let active_sub_id_for_update = active_sub_rec
+            .as_ref()
+            .filter(|s| !s.url.trim().is_empty())
+            .map(|s| s.id.clone());
+        let active_sub_nodes = active_sub_rec.as_ref().map(|s| s.node_count).unwrap_or(0);
+        let sub_used = active_sub_rec
+            .as_ref()
+            .map(|s| s.upload_bytes.saturating_add(s.download_bytes))
+            .unwrap_or(0);
+        let sub_total = active_sub_rec.as_ref().map(|s| s.total_bytes).unwrap_or(0);
+        let sub_used_pct = if sub_total > 0 {
+            ((sub_used as f64 / sub_total as f64) as f32).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let sub_bar_color = if sub_used_pct >= 0.90 {
+            p.danger
+        } else if sub_used_pct >= 0.75 {
+            p.upload
+        } else {
+            p.accent
+        };
+        let (expire_text, expire_warn) = active_sub_rec
+            .as_ref()
+            .map(|s| format_expire_summary(s.expire_ts))
+            .unwrap_or_else(|| ("未设置".to_string(), false));
+
         let primary_route = self.resolve_route_for_group(self.selected_group_name.as_deref());
         let active_group_for_test = primary_route
             .as_ref()
@@ -3056,8 +3107,8 @@ impl AppRouterView {
             .map(|r| r.node_type.clone())
             .unwrap_or_default();
         let active_node_delay = primary_route.as_ref().and_then(|r| r.delay_ms);
-        let active_node_testing = !active_node_raw.is_empty()
-            && self.testing_nodes.contains(&active_node_raw);
+        let active_node_testing =
+            !active_node_raw.is_empty() && self.testing_nodes.contains(&active_node_raw);
         let active_node_testable = primary_route
             .as_ref()
             .is_some_and(|r| !r.is_builtin && !r.node_name.is_empty());
@@ -3068,28 +3119,23 @@ impl AppRouterView {
             match active_node_delay {
                 Some(ms) if ms > 0 => (format!("{ms} ms"), delay_color(ms, p)),
                 Some(_) => ("超时".to_string(), p.danger),
-                None => ("点击测速".to_string(), p.muted),
+                None => ("测速".to_string(), p.muted),
             }
         };
 
         let route_chain_desc = match &primary_route {
             Some(r) => {
                 if let Some(via) = &r.via_group {
-                    format!("策略组 {} → {} · 主订阅 {}", r.group_name, via, active_sub)
+                    format!("{} → {}", r.group_name, via)
                 } else if !active_group_type.is_empty() {
-                    format!(
-                        "策略组 {} ({}) · 主订阅 {}",
-                        r.group_name, active_group_type, active_sub
-                    )
+                    format!("{} ({})", r.group_name, active_group_type)
                 } else {
-                    format!("策略组 {} · 主订阅 {}", r.group_name, active_sub)
+                    r.group_name.clone()
                 }
             }
-            None => format!("主订阅：{active_sub} · 聚合 {node_count} 节点"),
+            None => format!("聚合 {node_count} 节点"),
         };
 
-        let active_node_for_card_test = active_node_raw.clone();
-        let active_node_for_banner_test = active_node_raw.clone();
         let active_node_for_pill_test = active_node_raw.clone();
         let uptime_text = format_uptime(self.started_at.elapsed().as_secs());
         let core_dir = core_data_dir();
@@ -3097,7 +3143,6 @@ impl AppRouterView {
             .iter()
             .filter(|f| core_dir.join(f).is_file())
             .count();
-        let _ = (agg_subs_count, sub_ratio);
 
         div()
             .size_full()
@@ -3109,9 +3154,9 @@ impl AppRouterView {
                     .size_full()
                     .overflow_y_scrollbar()
                     .pr(px(12.))
-                    .gap(px(14.))
-                    .pb(px(8.))
-                    // 1. Argus-style 4-column Vitals Strip (uniform height & alignment across all 4 cards)
+                    .gap(px(12.))
+                    .pb(px(10.))
+                    // 1. Top Hero Row: Current Subscription & Quota (Left) + Active Node Switcher (Right)
                     .child(
                         div()
                             .flex()
@@ -3120,303 +3165,461 @@ impl AppRouterView {
                             .w_full()
                             .flex_shrink_0()
                             .gap(px(12.))
+                            // Left: Active Subscription & Package Traffic
                             .child(
                                 fluent_card(p)
                                     .flex_1()
                                     .min_w_0()
-                                    .h(px(134.))
                                     .p(px(14.))
                                     .justify_between()
+                                    .gap(px(10.))
                                     .child(
                                         v_flex()
-                                            .gap(px(4.))
+                                            .gap(px(10.))
                                             .child(
                                                 h_flex()
+                                                    .w_full()
                                                     .items_center()
                                                     .justify_between()
+                                                    .gap(px(8.))
                                                     .child(
-                                                        div()
-                                                            .text_size(px(12.))
-                                                            .text_color(p.muted)
-                                                            .child("下行实时速率"),
+                                                        h_flex()
+                                                            .items_center()
+                                                            .gap(px(8.))
+                                                            .min_w_0()
+                                                            .child(fluent_icon(
+                                                                CatalogIcon::FolderOpen,
+                                                                15.,
+                                                                p.accent,
+                                                            ))
+                                                            .child(
+                                                                div()
+                                                                    .text_size(px(13.))
+                                                                    .font_weight(LABEL_WEIGHT)
+                                                                    .text_color(p.muted)
+                                                                    .child("当前订阅"),
+                                                            ),
                                                     )
                                                     .child(
-                                                        div()
-                                                            .size(px(24.))
-                                                            .rounded(px(6.))
-                                                            .bg(p.download.opacity(0.15))
-                                                            .flex()
+                                                        h_flex()
+                                                            .flex_shrink_0()
                                                             .items_center()
-                                                            .justify_center()
-                                                            .child(fluent_icon(CatalogIcon::ArrowDown, 13., p.download)),
+                                                            .gap(px(6.))
+                                                            .when_some(active_sub_id_for_update, |r, sid| {
+                                                                r.child(
+                                                                    fluent_tool_btn(
+                                                                        "dash-sub-refresh",
+                                                                        if self.is_busy { "更新中" } else { "更新" },
+                                                                        Some(CatalogIcon::RefreshCw),
+                                                                        false,
+                                                                        p,
+                                                                    )
+                                                                    .h(px(26.))
+                                                                    .px(px(8.))
+                                                                    .text_size(px(11.5))
+                                                                    .on_click(cx.listener(
+                                                                        move |this, _, window, cx| {
+                                                                            this.update_subscription(
+                                                                                sid.clone(),
+                                                                                window,
+                                                                                cx,
+                                                                            );
+                                                                        },
+                                                                    )),
+                                                                )
+                                                            })
+                                                            .child(
+                                                                fluent_tool_btn(
+                                                                    "dash-go-subs",
+                                                                    "切换",
+                                                                    Some(CatalogIcon::ChevronRight),
+                                                                    false,
+                                                                    p,
+                                                                )
+                                                                .h(px(26.))
+                                                                .px(px(8.))
+                                                                .text_size(px(11.5))
+                                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                                    this.active_page = NavPage::Subscriptions;
+                                                                    cx.notify();
+                                                                })),
+                                                            ),
                                                     ),
                                             )
-                                            .child(
-                                                div()
-                                                    .font_family(display_font(cx))
-                                                    .text_size(px(22.))
-                                                    .font_weight(LABEL_WEIGHT)
-                                                    .text_color(p.download)
-                                                    .truncate()
-                                                    .child(format_speed(self.download_speed_bps)),
-                                            )
-                                            .child(
-                                                div()
-                                                    .text_size(px(11.))
-                                                    .text_color(p.faint)
-                                                    .truncate()
-                                                    .child(format!("累计下载 {}", format_bytes(self.status.download_total))),
-                                            ),
-                                    )
-                                    .child(render_sparkline(&self.download_history, p.download, p)),
-                            )
-                            .child(
-                                fluent_card(p)
-                                    .flex_1()
-                                    .min_w_0()
-                                    .h(px(134.))
-                                    .p(px(14.))
-                                    .justify_between()
-                                    .child(
-                                        v_flex()
-                                            .gap(px(4.))
+                                            // Subscription Title + Node Count
                                             .child(
                                                 h_flex()
+                                                    .w_full()
                                                     .items_center()
                                                     .justify_between()
+                                                    .gap(px(8.))
                                                     .child(
                                                         div()
-                                                            .text_size(px(12.))
-                                                            .text_color(p.muted)
-                                                            .child("上行实时速率"),
+                                                            .flex_1()
+                                                            .min_w_0()
+                                                            .font_family(display_font(cx))
+                                                            .text_size(px(20.))
+                                                            .font_weight(LABEL_WEIGHT)
+                                                            .text_color(p.ink)
+                                                            .truncate()
+                                                            .child(active_sub.clone()),
                                                     )
-                                                    .child(
-                                                        div()
-                                                            .size(px(24.))
-                                                            .rounded(px(6.))
-                                                            .bg(p.upload.opacity(0.15))
-                                                            .flex()
-                                                            .items_center()
-                                                            .justify_center()
-                                                            .child(fluent_icon(CatalogIcon::ArrowUp, 13., p.upload)),
-                                                    ),
-                                            )
-                                            .child(
-                                                div()
-                                                    .font_family(display_font(cx))
-                                                    .text_size(px(22.))
-                                                    .font_weight(LABEL_WEIGHT)
-                                                    .text_color(p.upload)
-                                                    .truncate()
-                                                    .child(format_speed(self.upload_speed_bps)),
-                                            )
-                                            .child(
-                                                div()
-                                                    .text_size(px(11.))
-                                                    .text_color(p.faint)
-                                                    .truncate()
-                                                    .child(format!("累计上传 {}", format_bytes(self.status.upload_total))),
-                                            ),
-                                    )
-                                    .child(render_sparkline(&self.upload_history, p.upload, p)),
-                            )
-                            .child(
-                                fluent_card(p)
-                                    .flex_1()
-                                    .min_w_0()
-                                    .h(px(134.))
-                                    .p(px(14.))
-                                    .justify_between()
-                                    .child(
-                                        v_flex()
-                                            .gap(px(4.))
-                                            .child(
-                                                h_flex()
-                                                    .items_center()
-                                                    .justify_between()
-                                                    .child(
-                                                        div()
-                                                            .text_size(px(12.))
-                                                            .text_color(p.muted)
-                                                            .child("当前默认节点"),
-                                                    )
-                                                    .child(
-                                                        div()
-                                                            .size(px(24.))
-                                                            .rounded(px(6.))
-                                                            .bg(p.accent.opacity(0.15))
-                                                            .flex()
-                                                            .items_center()
-                                                            .justify_center()
-                                                            .child(fluent_icon(CatalogIcon::Globe, 13., p.accent)),
-                                                    ),
-                                            )
-                                            .child(
-                                                div()
-                                                    .font_family(display_font(cx))
-                                                    .text_size(px(18.))
-                                                    .font_weight(LABEL_WEIGHT)
-                                                    .text_color(p.ink)
-                                                    .truncate()
-                                                    .child(active_node_display.clone()),
-                                            )
-                                            .child(
-                                                div()
-                                                    .text_size(px(11.))
-                                                    .text_color(p.faint)
-                                                    .truncate()
-                                                    .child(format!(
-                                                        "主订阅：{active_sub} · {node_count} 聚合节点"
+                                                    .child(micro_badge(
+                                                        format!("{active_sub_nodes} 节点 · 聚合 {node_count}"),
+                                                        p.accent,
+                                                        p.accent.opacity(0.14),
                                                     )),
+                                            )
+                                            // Package Quota Progress Box
+                                            .child(
+                                                v_flex()
+                                                    .w_full()
+                                                    .gap(px(7.))
+                                                    .p(px(10.))
+                                                    .rounded(px(6.))
+                                                    .border_1()
+                                                    .border_color(p.stroke)
+                                                    .bg(p.chart_surface)
+                                                    .child(
+                                                        h_flex()
+                                                            .w_full()
+                                                            .items_center()
+                                                            .justify_between()
+                                                            .gap(px(8.))
+                                                            .child(
+                                                                div()
+                                                                    .text_size(px(12.))
+                                                                    .font_weight(LABEL_WEIGHT)
+                                                                    .text_color(p.ink)
+                                                                    .truncate()
+                                                                    .child(if sub_total > 0 {
+                                                                        format!(
+                                                                            "已用 {} / {}",
+                                                                            format_bytes(sub_used),
+                                                                            format_bytes(sub_total)
+                                                                        )
+                                                                    } else {
+                                                                        "未提供套餐流量配额 / 无限流量".to_string()
+                                                                    }),
+                                                            )
+                                                            .child(
+                                                                div()
+                                                                    .flex_shrink_0()
+                                                                    .text_size(px(11.5))
+                                                                    .font_weight(LABEL_WEIGHT)
+                                                                    .text_color(if sub_total > 0 {
+                                                                        sub_bar_color
+                                                                    } else {
+                                                                        p.net
+                                                                    })
+                                                                    .child(if sub_total > 0 {
+                                                                        format!(
+                                                                            "剩余 {}%",
+                                                                            ((1.0 - sub_used_pct) * 100.0).round() as u32
+                                                                        )
+                                                                    } else {
+                                                                        "不限量".to_string()
+                                                                    }),
+                                                            ),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .w_full()
+                                                            .h(px(4.5))
+                                                            .rounded_full()
+                                                            .bg(p.stroke_strong)
+                                                            .overflow_hidden()
+                                                            .child(
+                                                                div()
+                                                                    .h_full()
+                                                                    .w(relative(if sub_total > 0 {
+                                                                        sub_used_pct.clamp(0.03, 1.0)
+                                                                    } else {
+                                                                        1.0
+                                                                    }))
+                                                                    .rounded_full()
+                                                                    .bg(if sub_total > 0 {
+                                                                        sub_bar_color
+                                                                    } else {
+                                                                        p.net.opacity(0.65)
+                                                                    }),
+                                                            ),
+                                                    )
+                                                    .child(
+                                                        h_flex()
+                                                            .w_full()
+                                                            .items_center()
+                                                            .justify_between()
+                                                            .gap(px(8.))
+                                                            .child(
+                                                                div()
+                                                                    .text_size(px(11.))
+                                                                    .text_color(if expire_warn { p.upload } else { p.muted })
+                                                                    .truncate()
+                                                                    .child(format!("到期：{expire_text}")),
+                                                            )
+                                                            .child(
+                                                                div()
+                                                                    .flex_shrink_0()
+                                                                    .text_size(px(11.))
+                                                                    .text_color(p.faint)
+                                                                    .child(if sub_total > 0 {
+                                                                        format!("剩余 {}", format_bytes(sub_total.saturating_sub(sub_used)))
+                                                                    } else {
+                                                                        format!("共 {} 个订阅", self.subscriptions.len())
+                                                                    }),
+                                                            ),
+                                                    ),
                                             ),
                                     )
+                                    // Quiet footer summary
                                     .child(
                                         h_flex()
                                             .w_full()
-                                            .h(px(30.))
                                             .items_center()
                                             .justify_between()
-                                            .gap(px(6.))
-                                            .px(px(8.))
-                                            .rounded(px(5.))
-                                            .border_1()
-                                            .border_color(p.stroke)
-                                            .bg(p.chart_surface)
                                             .child(
-                                                h_flex()
-                                                    .items_center()
-                                                    .gap(px(6.))
-                                                    .min_w_0()
-                                                    .child(
-                                                        div()
-                                                            .size(px(6.))
-                                                            .rounded_full()
-                                                            .flex_shrink_0()
-                                                            .bg(delay_fg),
-                                                    )
-                                                    .child(
-                                                        div()
-                                                            .text_size(px(12.))
-                                                            .font_weight(LABEL_WEIGHT)
-                                                            .text_color(delay_fg)
-                                                            .truncate()
-                                                            .child(delay_text.clone()),
-                                                    )
-                                                    .when(!active_node_proto.is_empty(), |row| {
-                                                        row.child(micro_badge(
-                                                            active_node_proto.clone(),
-                                                            p.muted,
-                                                            p.layer_strong,
-                                                        ))
-                                                    }),
+                                                div()
+                                                    .text_size(px(11.5))
+                                                    .text_color(p.muted)
+                                                    .child(format!(
+                                                        "已锁定 {enabled_rules} 个指定进程 · 共 {} 个订阅",
+                                                        self.subscriptions.len()
+                                                    )),
                                             )
-                                            .when(active_node_testable, |row| {
-                                                let hover_bg = p.hover_strong;
-                                                row.child(
-                                                    div()
-                                                        .id("dash-card-ping-btn")
-                                                        .px(px(7.))
-                                                        .py(px(2.))
-                                                        .rounded(px(4.))
-                                                        .bg(p.control_face)
-                                                        .border_1()
-                                                        .border_color(p.stroke)
-                                                        .text_size(px(11.))
-                                                        .text_color(p.ink)
-                                                        .cursor_pointer()
-                                                        .flex_shrink_0()
-                                                        .hover(move |s| s.bg(hover_bg))
-                                                        .on_click(cx.listener(move |this, _, window, cx| {
-                                                            this.test_single_node_delay(
-                                                                active_node_for_card_test.clone(),
-                                                                window,
-                                                                cx,
-                                                            );
-                                                        }))
-                                                        .child("测速"),
-                                                )
-                                            }),
+                                            .child(
+                                                div()
+                                                    .id("dash-go-rules-link")
+                                                    .text_size(px(11.5))
+                                                    .text_color(p.accent)
+                                                    .cursor_pointer()
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        this.active_page = NavPage::AppRules;
+                                                        cx.notify();
+                                                    }))
+                                                    .child("进程分流 →"),
+                                            ),
                                     ),
                             )
+                            // Right: Active Node + Inline Switcher (Minimalist)
                             .child(
                                 fluent_card(p)
                                     .flex_1()
                                     .min_w_0()
-                                    .h(px(134.))
                                     .p(px(14.))
                                     .justify_between()
+                                    .gap(px(10.))
                                     .child(
                                         v_flex()
-                                            .gap(px(4.))
+                                            .gap(px(10.))
                                             .child(
                                                 h_flex()
+                                                    .w_full()
                                                     .items_center()
                                                     .justify_between()
+                                                    .gap(px(8.))
                                                     .child(
-                                                        div()
-                                                            .text_size(px(12.))
-                                                            .text_color(p.muted)
-                                                            .child("进程规则 / 连接"),
+                                                        h_flex()
+                                                            .items_center()
+                                                            .gap(px(8.))
+                                                            .child(fluent_icon(CatalogIcon::Wifi, 15., p.net))
+                                                            .child(
+                                                                div()
+                                                                    .text_size(px(13.))
+                                                                    .font_weight(LABEL_WEIGHT)
+                                                                    .text_color(p.muted)
+                                                                    .child("当前节点"),
+                                                            ),
+                                                    )
+                                                    .child(
+                                                        h_flex()
+                                                            .flex_shrink_0()
+                                                            .items_center()
+                                                            .gap(px(6.))
+                                                            .child(
+                                                                fluent_tool_btn(
+                                                                    "dash-sort-delay",
+                                                                    if self.sort_nodes_by_delay {
+                                                                        "延迟序"
+                                                                    } else {
+                                                                        "默认序"
+                                                                    },
+                                                                    Some(CatalogIcon::ArrowUpDown),
+                                                                    self.sort_nodes_by_delay,
+                                                                    p,
+                                                                )
+                                                                .h(px(26.))
+                                                                .px(px(8.))
+                                                                .text_size(px(11.5))
+                                                                .on_click(cx.listener(|this, _, window, cx| {
+                                                                    this.sort_nodes_by_delay = !this.sort_nodes_by_delay;
+                                                                    this.sync_dashboard_selects(window, cx);
+                                                                    cx.notify();
+                                                                })),
+                                                            )
+                                                            .child(
+                                                                fluent_tool_btn(
+                                                                    "dash-test-group",
+                                                                    if self.is_testing_delays {
+                                                                        "测速中"
+                                                                    } else {
+                                                                        "测速"
+                                                                    },
+                                                                    Some(CatalogIcon::Zap),
+                                                                    false,
+                                                                    p,
+                                                                )
+                                                                .h(px(26.))
+                                                                .px(px(8.))
+                                                                .text_size(px(11.5))
+                                                                .on_click(cx.listener(move |this, _, window, cx| {
+                                                                    this.test_all_delays(
+                                                                        active_group_for_test.clone(),
+                                                                        window,
+                                                                        cx,
+                                                                    );
+                                                                })),
+                                                            )
+                                                            .child(
+                                                                fluent_tool_btn(
+                                                                    "dash-go-proxies",
+                                                                    "全部",
+                                                                    Some(CatalogIcon::ChevronRight),
+                                                                    false,
+                                                                    p,
+                                                                )
+                                                                .h(px(26.))
+                                                                .px(px(8.))
+                                                                .text_size(px(11.5))
+                                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                                    this.active_page = NavPage::Proxies;
+                                                                    cx.notify();
+                                                                })),
+                                                            ),
+                                                    ),
+                                            )
+                                            // Active Node Recessed Highlight Box
+                                            .child(
+                                                h_flex()
+                                                    .w_full()
+                                                    .items_center()
+                                                    .justify_between()
+                                                    .gap(px(10.))
+                                                    .px(px(10.))
+                                                    .py(px(9.))
+                                                    .rounded(px(6.))
+                                                    .border_1()
+                                                    .border_color(p.accent.opacity(0.26))
+                                                    .bg(p.chart_surface)
+                                                    .child(
+                                                        v_flex()
+                                                            .flex_1()
+                                                            .min_w_0()
+                                                            .gap(px(3.))
+                                                            .child(
+                                                                h_flex()
+                                                                    .items_center()
+                                                                    .gap(px(6.))
+                                                                    .min_w_0()
+                                                                    .child(
+                                                                        div()
+                                                                            .text_size(px(14.))
+                                                                            .font_weight(LABEL_WEIGHT)
+                                                                            .text_color(p.ink)
+                                                                            .truncate()
+                                                                            .child(active_node_display),
+                                                                    )
+                                                                    .when(!active_node_proto.is_empty(), |r| {
+                                                                        r.child(micro_badge(
+                                                                            active_node_proto.clone(),
+                                                                            p.accent,
+                                                                            p.accent.opacity(0.14),
+                                                                        ))
+                                                                    }),
+                                                            )
+                                                            .child(
+                                                                div()
+                                                                    .text_size(px(11.))
+                                                                    .text_color(p.faint)
+                                                                    .truncate()
+                                                                    .child(route_chain_desc),
+                                                            ),
                                                     )
                                                     .child(
                                                         div()
-                                                            .size(px(24.))
-                                                            .rounded(px(6.))
-                                                            .bg(p.net.opacity(0.15))
-                                                            .flex()
-                                                            .items_center()
-                                                            .justify_center()
-                                                            .child(fluent_icon(CatalogIcon::Activity, 13., p.net)),
+                                                            .id("dash-active-delay-pill")
+                                                            .flex_shrink_0()
+                                                            .px(px(10.))
+                                                            .py(px(3.))
+                                                            .rounded_full()
+                                                            .border_1()
+                                                            .border_color(delay_fg.opacity(0.42))
+                                                            .bg(delay_fg.opacity(0.16))
+                                                            .text_size(px(11.5))
+                                                            .font_weight(LABEL_WEIGHT)
+                                                            .text_color(delay_fg)
+                                                            .when(active_node_testable, |d| {
+                                                                let hover_bg = delay_fg.opacity(0.28);
+                                                                d.cursor_pointer()
+                                                                    .hover(move |s| s.bg(hover_bg))
+                                                                    .on_click(cx.listener(
+                                                                        move |this, _, window, cx| {
+                                                                            this.test_single_node_delay(
+                                                                                active_node_for_pill_test.clone(),
+                                                                                window,
+                                                                                cx,
+                                                                            );
+                                                                        },
+                                                                    ))
+                                                            })
+                                                            .child(delay_text),
+                                                    ),
+                                            ),
+                                    )
+                                    // Direct Inline Selectors: Proxy Group + Node
+                                    .child(
+                                        h_flex()
+                                            .w_full()
+                                            .items_center()
+                                            .gap(px(8.))
+                                            .child(
+                                                v_flex()
+                                                    .w(px(156.))
+                                                    .flex_shrink_0()
+                                                    .gap(px(4.))
+                                                    .child(
+                                                        div()
+                                                            .text_size(px(11.))
+                                                            .text_color(p.faint)
+                                                            .child("代理组"),
+                                                    )
+                                                    .child(
+                                                        Select::new(&self.dash_group_select)
+                                                            .small()
+                                                            .placeholder("策略组..."),
                                                     ),
                                             )
                                             .child(
-                                                div()
-                                                    .font_family(display_font(cx))
-                                                    .text_size(px(22.))
-                                                    .font_weight(LABEL_WEIGHT)
-                                                    .text_color(p.net)
-                                                    .truncate()
-                                                    .child(format!("{} / {}", enabled_rules, self.connections.len())),
-                                            )
-                                            .child(
-                                                div()
-                                                    .text_size(px(11.))
-                                                    .text_color(p.faint)
-                                                    .truncate()
-                                                    .child("已启用固定节点进程 / 活跃连接"),
-                                            ),
-                                    )
-                                    .child(
-                                        v_flex()
-                                            .h(px(28.))
-                                            .justify_end()
-                                            .gap(px(4.))
-                                            .child(
-                                                div()
-                                                    .text_size(px(11.))
-                                                    .text_color(p.muted)
-                                                    .truncate()
-                                                    .child(format!("路由模式：{}", self.state.gateway_mode.title())),
-                                            )
-                                            .child(
-                                                div()
-                                                    .w_full()
-                                                    .h(px(4.))
-                                                    .rounded_full()
-                                                    .bg(p.stroke_strong)
-                                                    .overflow_hidden()
+                                                v_flex()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .gap(px(4.))
                                                     .child(
                                                         div()
-                                                            .h_full()
-                                                            .w(relative(rule_ratio))
-                                                            .rounded_full()
-                                                            .bg(p.net),
+                                                            .text_size(px(11.))
+                                                            .text_color(p.faint)
+                                                            .child("快速切换节点"),
+                                                    )
+                                                    .child(
+                                                        Select::new(&self.dash_node_select)
+                                                            .small()
+                                                            .placeholder("搜索并切换节点..."),
                                                     ),
                                             ),
                                     ),
                             ),
                     )
-                    // 2. Gateway Takeover Controls (System Proxy + TUN)
+                    // 2. Compact Control Strip: Network Takeover (Left) + Segmented Proxy Mode (Right)
                     .child(
                         div()
                             .flex()
@@ -3425,127 +3628,90 @@ impl AppRouterView {
                             .w_full()
                             .flex_shrink_0()
                             .gap(px(12.))
+                            // Left: Unified Network Takeover Card
                             .child(
                                 fluent_card(p)
                                     .flex_1()
                                     .min_w_0()
-                                    .min_h(px(74.))
-                                    .justify_center()
                                     .p(px(14.))
+                                    .justify_center()
+                                    .gap(px(10.))
                                     .child(
                                         h_flex()
                                             .w_full()
                                             .items_center()
                                             .justify_between()
-                                            .gap(px(12.))
+                                            .gap(px(10.))
                                             .child(
                                                 h_flex()
                                                     .flex_1()
                                                     .min_w_0()
                                                     .items_center()
-                                                    .gap(px(12.))
+                                                    .gap(px(10.))
+                                                    .child(fluent_icon(CatalogIcon::Shield, 16., p.accent))
                                                     .child(
                                                         div()
-                                                            .size(px(36.))
-                                                            .flex_shrink_0()
-                                                            .rounded(px(8.))
-                                                            .bg(p.accent.opacity(0.14))
-                                                            .flex()
-                                                            .items_center()
-                                                            .justify_center()
-                                                            .child(fluent_icon(CatalogIcon::Shield, 18., p.accent)),
+                                                            .text_size(px(13.))
+                                                            .font_weight(LABEL_WEIGHT)
+                                                            .text_color(p.ink)
+                                                            .child("系统代理"),
                                                     )
                                                     .child(
-                                                        v_flex()
-                                                            .flex_1()
-                                                            .min_w_0()
-                                                            .gap(px(2.))
-                                                            .child(
-                                                                div()
-                                                                    .text_size(px(14.))
-                                                                    .font_weight(LABEL_WEIGHT)
-                                                                    .text_color(p.ink)
-                                                                    .truncate()
-                                                                    .child("Windows 系统代理"),
-                                                            )
-                                                            .child(
-                                                                div()
-                                                                    .text_size(px(12.))
-                                                                    .text_color(p.muted)
-                                                                    .child(format!(
-                                                                        "通过 127.0.0.1:{} 接管浏览器与常规应用（免管理员权限）",
-                                                                        self.state.mixed_port
-                                                                    )),
-                                                            ),
+                                                        div()
+                                                            .text_size(px(11.5))
+                                                            .text_color(p.faint)
+                                                            .truncate()
+                                                            .child(format!("127.0.0.1:{}", self.state.mixed_port)),
                                                     ),
                                             )
                                             .child(
                                                 div().flex_shrink_0().child(
                                                     Switch::new("dash-sys-proxy")
+                                                        .small()
                                                         .checked(self.state.system_proxy_enabled)
                                                         .on_click(cx.listener(|this, checked, window, cx| {
                                                             this.toggle_system_proxy(*checked, window, cx);
                                                         })),
                                                 ),
                                             ),
-                                    ),
-                            )
-                            .child(
-                                fluent_card(p)
-                                    .flex_1()
-                                    .min_w_0()
-                                    .min_h(px(74.))
-                                    .justify_center()
-                                    .p(px(14.))
+                                    )
+                                    .child(div().w_full().h(px(1.)).bg(p.stroke))
                                     .child(
                                         h_flex()
                                             .w_full()
                                             .items_center()
                                             .justify_between()
-                                            .gap(px(12.))
+                                            .gap(px(10.))
                                             .child(
                                                 h_flex()
                                                     .flex_1()
                                                     .min_w_0()
                                                     .items_center()
-                                                    .gap(px(12.))
+                                                    .gap(px(10.))
+                                                    .child(fluent_icon(CatalogIcon::ShieldCheck, 16., p.net))
                                                     .child(
                                                         div()
-                                                            .size(px(36.))
-                                                            .flex_shrink_0()
-                                                            .rounded(px(8.))
-                                                            .bg(p.net.opacity(0.14))
-                                                            .flex()
-                                                            .items_center()
-                                                            .justify_center()
-                                                            .child(fluent_icon(CatalogIcon::ShieldCheck, 18., p.net)),
+                                                            .text_size(px(13.))
+                                                            .font_weight(LABEL_WEIGHT)
+                                                            .text_color(p.ink)
+                                                            .child("TUN 虚拟网卡"),
                                                     )
                                                     .child(
-                                                        v_flex()
-                                                            .flex_1()
-                                                            .min_w_0()
-                                                            .gap(px(2.))
-                                                            .child(
-                                                                div()
-                                                                    .text_size(px(14.))
-                                                                    .font_weight(LABEL_WEIGHT)
-                                                                    .text_color(p.ink)
-                                                                    .truncate()
-                                                                    .child("TUN 虚拟网卡接管"),
-                                                            )
-                                                            .child(
-                                                                div()
-                                                                    .text_size(px(12.))
-                                                                    .text_color(p.muted)
-                                                                    .child("全局抓取全部进程 TCP/UDP 流量（默认兼容 WSL / Tailscale）"),
-                                                            ),
+                                                        div()
+                                                            .text_size(px(11.5))
+                                                            .text_color(p.faint)
+                                                            .truncate()
+                                                            .child(format!(
+                                                                "{} · 全机接管",
+                                                                self.state.tun_stack.to_uppercase()
+                                                            )),
                                                     ),
                                             )
                                             .child(
                                                 h_flex()
                                                     .flex_shrink_0()
                                                     .items_center()
-                                                    .gap(px(8.))
+                                                    .gap(px(6.))
                                                     .when(!self.status.is_admin, |this| {
                                                         this.child(
                                                             fluent_tool_btn(
@@ -3555,9 +3721,9 @@ impl AppRouterView {
                                                                 false,
                                                                 p,
                                                             )
-                                                            .h(px(28.))
-                                                            .px(px(10.))
-                                                            .text_size(px(12.))
+                                                            .h(px(24.))
+                                                            .px(px(8.))
+                                                            .text_size(px(11.))
                                                             .on_click(cx.listener(|this, _, window, cx| {
                                                                 release_single_instance_lock();
                                                                 this.core.stop();
@@ -3578,8 +3744,8 @@ impl AppRouterView {
                                                         let hover_bg = p.hover_strong;
                                                         div()
                                                             .id("dash-tun-settings-btn")
-                                                            .size(px(28.))
-                                                            .rounded(px(6.))
+                                                            .size(px(24.))
+                                                            .rounded(px(5.))
                                                             .border_1()
                                                             .border_color(p.stroke)
                                                             .bg(p.control_face)
@@ -3592,10 +3758,11 @@ impl AppRouterView {
                                                                 this.show_tun_modal = true;
                                                                 cx.notify();
                                                             }))
-                                                            .child(fluent_icon(CatalogIcon::Settings, 14., p.muted))
+                                                            .child(fluent_icon(CatalogIcon::Settings, 13., p.muted))
                                                     })
                                                     .child(
                                                         Switch::new("dash-tun")
+                                                            .small()
                                                             .checked(self.status.tun_enabled)
                                                             .on_click(cx.listener(|this, checked, window, cx| {
                                                                 this.toggle_tun_mode(*checked, window, cx);
@@ -3603,379 +3770,96 @@ impl AppRouterView {
                                                     ),
                                             ),
                                     ),
-                            ),
-                    )
-                    // 3. Inline Active Node Switcher Card (switch group & node directly on Dashboard!)
-                    .child(
-                        fluent_card(p)
-                            .w_full()
-                            .flex_shrink_0()
-                            .p(px(14.))
+                            )
+                            // Right: Minimalist Segmented Proxy Mode Card
                             .child(
-                                v_flex()
+                                fluent_card(p)
+                                    .flex_1()
+                                    .min_w_0()
+                                    .p(px(14.))
+                                    .justify_between()
                                     .gap(px(10.))
-                                    // Header Row
                                     .child(
                                         h_flex()
                                             .w_full()
                                             .items_center()
                                             .justify_between()
-                                            .gap(px(10.))
-                                            .child(
-                                                h_flex()
-                                                    .items_center()
-                                                    .gap(px(10.))
-                                                    .min_w_0()
-                                                    .child(
-                                                        div()
-                                                            .size(px(30.))
-                                                            .flex_shrink_0()
-                                                            .rounded(px(7.))
-                                                            .bg(p.net.opacity(0.15))
-                                                            .flex()
-                                                            .items_center()
-                                                            .justify_center()
-                                                            .child(fluent_icon(CatalogIcon::Wifi, 16., p.net)),
-                                                    )
-                                                    .child(
-                                                        div()
-                                                            .text_size(px(14.))
-                                                            .font_weight(LABEL_WEIGHT)
-                                                            .text_color(p.ink)
-                                                            .flex_shrink_0()
-                                                            .child("当前节点"),
-                                                    )
-                                                    .child(micro_badge(
-                                                        format!("主订阅：{active_sub}"),
-                                                        p.accent,
-                                                        p.accent.opacity(0.14),
-                                                    )),
-                                            )
-                                            .child(
-                                                h_flex()
-                                                    .flex_shrink_0()
-                                                    .items_center()
-                                                    .gap(px(6.))
-                                                    .child(
-                                                        fluent_tool_btn(
-                                                            "dash-sort-delay",
-                                                            if self.sort_nodes_by_delay {
-                                                                "按延迟排: 开"
-                                                            } else {
-                                                                "按延迟排"
-                                                            },
-                                                            Some(CatalogIcon::ArrowUpDown),
-                                                            self.sort_nodes_by_delay,
-                                                            p,
-                                                        )
-                                                        .h(px(28.))
-                                                        .px(px(10.))
-                                                        .text_size(px(12.))
-                                                        .on_click(cx.listener(|this, _, window, cx| {
-                                                            this.sort_nodes_by_delay = !this.sort_nodes_by_delay;
-                                                            this.sync_dashboard_selects(window, cx);
-                                                            cx.notify();
-                                                        })),
-                                                    )
-                                                    .child(
-                                                        fluent_tool_btn(
-                                                            "dash-test-group",
-                                                            if self.is_testing_delays {
-                                                                "测速中..."
-                                                            } else {
-                                                                "测速本组"
-                                                            },
-                                                            Some(CatalogIcon::Zap),
-                                                            false,
-                                                            p,
-                                                        )
-                                                        .h(px(28.))
-                                                        .px(px(10.))
-                                                        .text_size(px(12.))
-                                                        .on_click(cx.listener(move |this, _, window, cx| {
-                                                            this.test_all_delays(
-                                                                active_group_for_test.clone(),
-                                                                window,
-                                                                cx,
-                                                            );
-                                                        })),
-                                                    )
-                                                    .when(active_node_testable, |row| {
-                                                        row.child(
-                                                            fluent_tool_btn(
-                                                                "dash-test-active",
-                                                                if active_node_testing {
-                                                                    "测速中..."
-                                                                } else {
-                                                                    "测速节点"
-                                                                },
-                                                                Some(CatalogIcon::Activity),
-                                                                false,
-                                                                p,
-                                                            )
-                                                            .h(px(28.))
-                                                            .px(px(10.))
-                                                            .text_size(px(12.))
-                                                            .on_click(cx.listener(move |this, _, window, cx| {
-                                                                this.test_single_node_delay(
-                                                                    active_node_for_banner_test.clone(),
-                                                                    window,
-                                                                    cx,
-                                                                );
-                                                            })),
-                                                        )
-                                                    })
-                                                    .child(
-                                                        fluent_tool_btn(
-                                                            "dash-go-subs",
-                                                            "切换订阅",
-                                                            Some(CatalogIcon::FolderOpen),
-                                                            false,
-                                                            p,
-                                                        )
-                                                        .h(px(28.))
-                                                        .px(px(10.))
-                                                        .text_size(px(12.))
-                                                        .on_click(cx.listener(|this, _, _, cx| {
-                                                            this.active_page = NavPage::Subscriptions;
-                                                            cx.notify();
-                                                        })),
-                                                    )
-                                                    .child(
-                                                        fluent_tool_btn(
-                                                            "dash-go-proxies",
-                                                            "全部代理",
-                                                            Some(CatalogIcon::ChevronRight),
-                                                            false,
-                                                            p,
-                                                        )
-                                                        .h(px(28.))
-                                                        .px(px(10.))
-                                                        .text_size(px(12.))
-                                                        .on_click(cx.listener(|this, _, _, cx| {
-                                                            this.active_page = NavPage::Proxies;
-                                                            cx.notify();
-                                                        })),
-                                                    ),
-                                            ),
-                                    )
-                                    // Active Node Recessed Highlight Box
-                                    .child(
-                                        h_flex()
-                                            .w_full()
-                                            .items_center()
-                                            .justify_between()
-                                            .gap(px(12.))
-                                            .px(px(12.))
-                                            .py(px(10.))
-                                            .rounded(px(6.))
-                                            .border_1()
-                                            .border_color(p.accent.opacity(0.28))
-                                            .bg(p.chart_surface)
-                                            .child(
-                                                v_flex()
-                                                    .flex_1()
-                                                    .min_w_0()
-                                                    .gap(px(4.))
-                                                    .child(
-                                                        h_flex()
-                                                            .items_center()
-                                                            .gap(px(8.))
-                                                            .min_w_0()
-                                                            .child(
-                                                                div()
-                                                                    .text_size(px(15.))
-                                                                    .font_weight(LABEL_WEIGHT)
-                                                                    .text_color(p.ink)
-                                                                    .truncate()
-                                                                    .child(active_node_display),
-                                                            )
-                                                            .when(!active_node_proto.is_empty(), |r| {
-                                                                r.child(micro_badge(
-                                                                    active_node_proto.clone(),
-                                                                    p.accent,
-                                                                    p.accent.opacity(0.14),
-                                                                ))
-                                                            }),
-                                                    )
-                                                    .child(
-                                                        div()
-                                                            .text_size(px(11.))
-                                                            .text_color(p.muted)
-                                                            .truncate()
-                                                            .child(route_chain_desc),
-                                                    ),
-                                            )
                                             .child(
                                                 div()
-                                                    .id("dash-active-delay-pill")
-                                                    .flex_shrink_0()
-                                                    .px(px(11.))
-                                                    .py(px(4.))
-                                                    .rounded_full()
-                                                    .border_1()
-                                                    .border_color(delay_fg.opacity(0.45))
-                                                    .bg(delay_fg.opacity(0.18))
-                                                    .text_size(px(12.))
+                                                    .text_size(px(13.))
                                                     .font_weight(LABEL_WEIGHT)
-                                                    .text_color(delay_fg)
-                                                    .when(active_node_testable, |d| {
-                                                        let hover_bg = delay_fg.opacity(0.28);
-                                                        d.cursor_pointer()
-                                                            .hover(move |s| s.bg(hover_bg))
-                                                            .on_click(cx.listener(
-                                                                move |this, _, window, cx| {
-                                                                    this.test_single_node_delay(
-                                                                        active_node_for_pill_test.clone(),
-                                                                        window,
-                                                                        cx,
-                                                                    );
-                                                                },
-                                                            ))
-                                                    })
-                                                    .child(delay_text),
-                                            ),
+                                                    .text_color(p.muted)
+                                                    .child("代理模式"),
+                                            )
+                                            .child(micro_badge(
+                                                self.state.gateway_mode.title(),
+                                                p.accent,
+                                                p.accent.opacity(0.14),
+                                            )),
                                     )
-                                    // Direct Inline Selectors: Proxy Group + Node (no page jump!)
                                     .child(
                                         h_flex()
                                             .w_full()
-                                            .items_center()
-                                            .gap(px(10.))
-                                            .child(
-                                                v_flex()
-                                                    .w(px(240.))
-                                                    .flex_shrink_0()
-                                                    .gap(px(4.))
-                                                    .child(
-                                                        div()
-                                                            .text_size(px(11.))
-                                                            .text_color(p.muted)
-                                                            .child("代理组"),
-                                                    )
-                                                    .child(
-                                                        Select::new(&self.dash_group_select)
-                                                            .small()
-                                                            .placeholder("选择策略组..."),
-                                                    ),
-                                            )
-                                            .child(
-                                                v_flex()
-                                                    .flex_1()
-                                                    .min_w_0()
-                                                    .gap(px(4.))
-                                                    .child(
-                                                        div()
-                                                            .text_size(px(11.))
-                                                            .text_color(p.muted)
-                                                            .child("节点（直接下拉搜索并切换，无需跳转分页）"),
-                                                    )
-                                                    .child(
-                                                        Select::new(&self.dash_node_select)
-                                                            .small()
-                                                            .placeholder("选择当前策略组的出口节点..."),
-                                                    ),
-                                            ),
-                                    ),
-                            ),
-                    )
-                    // 4. 4-Mode Gateway Selector Grid (uniform stretched heights)
-                    .child(
-                        fluent_card(p)
-                            .w_full()
-                            .flex_shrink_0()
-                            .p(px(14.))
-                            .child(
-                                v_flex()
-                                    .gap(px(10.))
-                                    .child(
-                                        div()
-                                            .text_size(px(14.))
-                                            .font_weight(LABEL_WEIGHT)
-                                            .text_color(p.ink)
-                                            .child("出站路由模式"),
-                                    )
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .flex_row()
-                                            .items_stretch()
-                                            .w_full()
-                                            .gap(px(10.))
+                                            .gap(px(6.))
                                             .children(modes.into_iter().map(|(mode, icon)| {
                                                 let selected = self.state.gateway_mode == mode;
                                                 let hover_bg = p.hover_strong;
-                                                let border = if selected { p.accent } else { p.stroke };
                                                 div()
                                                     .id(SharedString::from(format!("dash-mode-{mode:?}")))
-                                                    .relative()
                                                     .flex_1()
                                                     .min_w_0()
-                                                    .min_h(px(90.))
+                                                    .h(px(32.))
+                                                    .px(px(8.))
                                                     .flex()
-                                                    .flex_col()
-                                                    .p(px(12.))
-                                                    .rounded(px(6.))
+                                                    .items_center()
+                                                    .justify_center()
+                                                    .gap(px(5.))
+                                                    .rounded(px(5.))
                                                     .border_1()
-                                                    .border_color(border)
+                                                    .border_color(if selected {
+                                                        p.accent.opacity(0.65)
+                                                    } else {
+                                                        p.stroke
+                                                    })
                                                     .bg(if selected {
-                                                        p.accent.opacity(0.11)
+                                                        p.accent.opacity(0.16)
                                                     } else {
                                                         p.control_face
                                                     })
                                                     .cursor_pointer()
                                                     .when(!selected, |d| d.hover(move |s| s.bg(hover_bg)))
-                                                    .when(selected, |d| d.child(left_accent_bar(p, 24.)))
                                                     .on_click(cx.listener(move |this, _, window, cx| {
                                                         this.set_gateway_mode(mode, window, cx);
                                                     }))
+                                                    .child(fluent_icon(
+                                                        icon,
+                                                        13.,
+                                                        if selected { p.accent } else { p.muted },
+                                                    ))
                                                     .child(
-                                                        v_flex()
-                                                            .gap(px(6.))
-                                                            .child(
-                                                                h_flex()
-                                                                    .items_center()
-                                                                    .justify_between()
-                                                                    .gap(px(6.))
-                                                                    .child(
-                                                                        h_flex()
-                                                                            .items_center()
-                                                                            .gap(px(8.))
-                                                                            .min_w_0()
-                                                                            .child(fluent_icon(
-                                                                                icon,
-                                                                                15.,
-                                                                                if selected { p.accent } else { p.muted },
-                                                                            ))
-                                                                            .child(
-                                                                                div()
-                                                                                    .text_size(px(13.))
-                                                                                    .font_weight(LABEL_WEIGHT)
-                                                                                    .text_color(p.ink)
-                                                                                    .truncate()
-                                                                                    .child(mode.title()),
-                                                                            ),
-                                                                    )
-                                                                    .when(selected, |d| {
-                                                                        d.child(fluent_icon(
-                                                                            CatalogIcon::CircleCheck,
-                                                                            15.,
-                                                                            p.accent,
-                                                                        ))
-                                                                    }),
-                                                            )
-                                                            .child(
-                                                                div()
-                                                                    .text_size(px(12.))
-                                                                    .text_color(p.muted)
-                                                                    .child(mode.description()),
-                                                            ),
+                                                        div()
+                                                            .text_size(px(12.))
+                                                            .font_weight(if selected {
+                                                                LABEL_WEIGHT
+                                                            } else {
+                                                                FontWeight::NORMAL
+                                                            })
+                                                            .text_color(if selected { p.accent } else { p.ink })
+                                                            .truncate()
+                                                            .child(mode.title()),
                                                     )
                                             })),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(11.5))
+                                            .text_color(p.muted)
+                                            .truncate()
+                                            .child(self.state.gateway_mode.description()),
                                     ),
                             ),
                     )
-                    // 5. Client & Core Info + System Environment Info (2-column Argus telemetry cards)
+                    // 3. Real-time Traffic Monitor Strip (Moved below subscription & controls)
                     .child(
                         div()
                             .flex()
@@ -3984,235 +3868,302 @@ impl AppRouterView {
                             .w_full()
                             .flex_shrink_0()
                             .gap(px(12.))
-                            // Left: Client & Mihomo Core Info
+                            .child(
+                                fluent_card(p)
+                                    .flex_1()
+                                    .min_w_0()
+                                    .h(px(108.))
+                                    .p(px(14.))
+                                    .justify_between()
+                                    .child(
+                                        h_flex()
+                                            .w_full()
+                                            .items_center()
+                                            .justify_between()
+                                            .gap(px(8.))
+                                            .child(
+                                                h_flex()
+                                                    .items_center()
+                                                    .gap(px(8.))
+                                                    .child(fluent_icon(CatalogIcon::ArrowDown, 14., p.download))
+                                                    .child(
+                                                        div()
+                                                            .text_size(px(12.5))
+                                                            .text_color(p.muted)
+                                                            .child("实时下载"),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .font_family(display_font(cx))
+                                                            .text_size(px(18.))
+                                                            .font_weight(LABEL_WEIGHT)
+                                                            .text_color(p.download)
+                                                            .child(format_speed(self.download_speed_bps)),
+                                                    ),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(px(11.5))
+                                                    .text_color(p.faint)
+                                                    .child(format!("累计 {}", format_bytes(self.status.download_total))),
+                                            ),
+                                    )
+                                    .child(render_sparkline(&self.download_history, p.download, p)),
+                            )
+                            .child(
+                                fluent_card(p)
+                                    .flex_1()
+                                    .min_w_0()
+                                    .h(px(108.))
+                                    .p(px(14.))
+                                    .justify_between()
+                                    .child(
+                                        h_flex()
+                                            .w_full()
+                                            .items_center()
+                                            .justify_between()
+                                            .gap(px(8.))
+                                            .child(
+                                                h_flex()
+                                                    .items_center()
+                                                    .gap(px(8.))
+                                                    .child(fluent_icon(CatalogIcon::ArrowUp, 14., p.upload))
+                                                    .child(
+                                                        div()
+                                                            .text_size(px(12.5))
+                                                            .text_color(p.muted)
+                                                            .child("实时上传"),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .font_family(display_font(cx))
+                                                            .text_size(px(18.))
+                                                            .font_weight(LABEL_WEIGHT)
+                                                            .text_color(p.upload)
+                                                            .child(format_speed(self.upload_speed_bps)),
+                                                    ),
+                                            )
+                                            .child(
+                                                h_flex()
+                                                    .items_center()
+                                                    .gap(px(8.))
+                                                    .child(
+                                                        div()
+                                                            .text_size(px(11.5))
+                                                            .text_color(p.faint)
+                                                            .child(format!("累计 {}", format_bytes(self.status.upload_total))),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .id("dash-go-conns-badge")
+                                                            .cursor_pointer()
+                                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                                this.active_page = NavPage::Connections;
+                                                                cx.notify();
+                                                            }))
+                                                            .child(micro_badge(
+                                                                format!("{} 连接", self.connections.len()),
+                                                                p.net,
+                                                                p.net.opacity(0.14),
+                                                            )),
+                                                    ),
+                                            ),
+                                    )
+                                    .child(render_sparkline(&self.upload_history, p.upload, p)),
+                            ),
+                    )
+                    // 4. Minimalist Client & System Footer Row
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_stretch()
+                            .w_full()
+                            .flex_shrink_0()
+                            .gap(px(12.))
                             .child(
                                 fluent_card(p)
                                     .flex_1()
                                     .min_w_0()
                                     .p(px(14.))
+                                    .gap(px(8.))
                                     .child(
-                                        v_flex()
-                                            .gap(px(10.))
+                                        h_flex()
+                                            .items_center()
+                                            .justify_between()
                                             .child(
                                                 h_flex()
                                                     .items_center()
-                                                    .justify_between()
+                                                    .gap(px(8.))
+                                                    .child(brand_logo(18.))
                                                     .child(
-                                                        h_flex()
-                                                            .items_center()
-                                                            .gap(px(8.))
-                                                            .child(brand_logo(20.))
-                                                            .child(
-                                                                div()
-                                                                    .text_size(px(13.))
-                                                                    .font_weight(LABEL_WEIGHT)
-                                                                    .text_color(p.ink)
-                                                                    .child("客户端与 Mihomo 内核信息"),
-                                                            ),
-                                                    )
+                                                        div()
+                                                            .text_size(px(12.5))
+                                                            .font_weight(LABEL_WEIGHT)
+                                                            .text_color(p.muted)
+                                                            .child("客户端与内核"),
+                                                    ),
+                                            )
+                                            .child(
+                                                fluent_tool_btn(
+                                                    "dash-go-settings",
+                                                    "设置",
+                                                    Some(CatalogIcon::Settings),
+                                                    false,
+                                                    p,
+                                                )
+                                                .h(px(24.))
+                                                .px(px(8.))
+                                                .text_size(px(11.))
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.active_page = NavPage::Settings;
+                                                    cx.notify();
+                                                })),
+                                            ),
+                                    )
+                                    .child(
+                                        v_flex()
+                                            .gap(px(5.))
+                                            .p(px(10.))
+                                            .rounded(px(6.))
+                                            .border_1()
+                                            .border_color(p.stroke)
+                                            .bg(p.chart_surface)
+                                            .child(info_kv_row(
+                                                "版本",
+                                                format!("FluxRoute v{CURRENT_VERSION} · Mihomo {}", self.status.version.as_deref().unwrap_or("--")),
+                                                p.ink,
+                                                p,
+                                            ))
+                                            .child(info_kv_row(
+                                                "代理监听",
+                                                format!(
+                                                    "{}:{} · IPv6 {} · DNS {}",
+                                                    if self.state.allow_lan { "0.0.0.0" } else { "127.0.0.1" },
+                                                    self.state.mixed_port,
+                                                    if self.state.ipv6 { "开" } else { "关" },
+                                                    self.state.dns_enhanced_mode
+                                                ),
+                                                p.accent,
+                                                p,
+                                            ))
+                                            .child(info_kv_row(
+                                                "运行时长",
+                                                format!(
+                                                    "{uptime_text} · {}",
+                                                    if self.status.is_connected { "内核在线" } else { "内核离线" }
+                                                ),
+                                                if self.status.is_connected { p.net } else { p.danger },
+                                                p,
+                                            )),
+                                    ),
+                            )
+                            .child(
+                                fluent_card(p)
+                                    .flex_1()
+                                    .min_w_0()
+                                    .p(px(14.))
+                                    .gap(px(8.))
+                                    .child(
+                                        h_flex()
+                                            .items_center()
+                                            .justify_between()
+                                            .child(
+                                                h_flex()
+                                                    .items_center()
+                                                    .gap(px(8.))
+                                                    .child(fluent_icon(CatalogIcon::Cpu, 15., p.accent))
+                                                    .child(
+                                                        div()
+                                                            .text_size(px(12.5))
+                                                            .font_weight(LABEL_WEIGHT)
+                                                            .text_color(p.muted)
+                                                            .child("系统环境"),
+                                                    ),
+                                            )
+                                            .child(
+                                                h_flex()
+                                                    .gap(px(6.))
                                                     .child(
                                                         fluent_tool_btn(
-                                                            "dash-go-settings",
-                                                            "系统设置",
-                                                            Some(CatalogIcon::Settings),
+                                                            "dash-go-logs",
+                                                            "日志",
+                                                            Some(CatalogIcon::SquareTerminal),
                                                             false,
                                                             p,
                                                         )
-                                                        .h(px(26.))
-                                                        .px(px(9.))
+                                                        .h(px(24.))
+                                                        .px(px(8.))
                                                         .text_size(px(11.))
                                                         .on_click(cx.listener(|this, _, _, cx| {
-                                                            this.active_page = NavPage::Settings;
+                                                            this.active_page = NavPage::Logs;
                                                             cx.notify();
                                                         })),
-                                                    ),
-                                            )
-                                            .child(
-                                                v_flex()
-                                                    .gap(px(6.))
-                                                    .p(px(10.))
-                                                    .rounded(px(6.))
-                                                    .border_1()
-                                                    .border_color(p.stroke)
-                                                    .bg(p.chart_surface)
-                                                    .child(info_kv_row(
-                                                        "客户端版本",
-                                                        format!("FluxRoute v{CURRENT_VERSION} ({GITHUB_REPO})"),
-                                                        p.ink,
-                                                        p,
-                                                    ))
-                                                    .child(info_kv_row(
-                                                        "Mihomo 内核",
-                                                        format!(
-                                                            "{} · {}",
-                                                            self.status.version.as_deref().unwrap_or("未就绪"),
-                                                            if self.status.is_connected { "运行中" } else { "离线" }
-                                                        ),
-                                                        if self.status.is_connected { p.net } else { p.danger },
-                                                        p,
-                                                    ))
-                                                    .child(info_kv_row(
-                                                        "监听端口 / 局域网",
-                                                        format!(
-                                                            "{}:{} · 局域网共享 {}",
-                                                            if self.state.allow_lan { "0.0.0.0" } else { "127.0.0.1" },
-                                                            self.state.mixed_port,
-                                                            if self.state.allow_lan { "开" } else { "关" }
-                                                        ),
-                                                        p.accent,
-                                                        p,
-                                                    ))
-                                                    .child(info_kv_row(
-                                                        "网络特性",
-                                                        format!(
-                                                            "IPv6 {} · TUN({}) · DNS({}) · TCP并发 {}",
-                                                            if self.state.ipv6 { "开" } else { "关" },
-                                                            self.state.tun_stack,
-                                                            self.state.dns_enhanced_mode,
-                                                            if self.state.tcp_concurrent { "开" } else { "关" }
-                                                        ),
-                                                        p.muted,
-                                                        p,
-                                                    ))
-                                                    .child(info_kv_row(
-                                                        "已运行时长",
-                                                        format!(
-                                                            "{} · 订阅 {} 个 · 聚合节点 {} 个",
-                                                            uptime_text,
-                                                            self.subscriptions.len(),
-                                                            node_count
-                                                        ),
-                                                        p.muted,
-                                                        p,
-                                                    )),
-                                            ),
-                                    ),
-                            )
-                            // Right: Host System Info
-                            .child(
-                                fluent_card(p)
-                                    .flex_1()
-                                    .min_w_0()
-                                    .p(px(14.))
-                                    .child(
-                                        v_flex()
-                                            .gap(px(10.))
-                                            .child(
-                                                h_flex()
-                                                    .items_center()
-                                                    .justify_between()
-                                                    .child(
-                                                        h_flex()
-                                                            .items_center()
-                                                            .gap(px(8.))
-                                                            .child(fluent_icon(CatalogIcon::Cpu, 16., p.accent))
-                                                            .child(
-                                                                div()
-                                                                    .text_size(px(13.))
-                                                                    .font_weight(LABEL_WEIGHT)
-                                                                    .text_color(p.ink)
-                                                                    .child("系统运行环境"),
-                                                            ),
                                                     )
                                                     .child(
-                                                        h_flex()
-                                                            .gap(px(6.))
-                                                            .child(
-                                                                fluent_tool_btn(
-                                                                    "dash-go-logs",
-                                                                    "日志",
-                                                                    Some(CatalogIcon::SquareTerminal),
-                                                                    false,
-                                                                    p,
-                                                                )
-                                                                .h(px(26.))
-                                                                .px(px(9.))
-                                                                .text_size(px(11.))
-                                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                                    this.active_page = NavPage::Logs;
-                                                                    cx.notify();
-                                                                })),
-                                                            )
-                                                            .child(
-                                                                fluent_tool_btn(
-                                                                    "dash-open-dir",
-                                                                    "数据目录",
-                                                                    Some(CatalogIcon::FolderOpen),
-                                                                    false,
-                                                                    p,
-                                                                )
-                                                                .h(px(26.))
-                                                                .px(px(9.))
-                                                                .text_size(px(11.))
-                                                                .on_click(cx.listener(|_, _, window, cx| {
-                                                                    if let Err(err) = open_in_explorer(&app_data_dir()) {
-                                                                        window.push_notification(
-                                                                            Notification::error(err.to_string()),
-                                                                            cx,
-                                                                        );
-                                                                    }
-                                                                })),
-                                                            ),
+                                                        fluent_tool_btn(
+                                                            "dash-open-dir",
+                                                            "目录",
+                                                            Some(CatalogIcon::FolderOpen),
+                                                            false,
+                                                            p,
+                                                        )
+                                                        .h(px(24.))
+                                                        .px(px(8.))
+                                                        .text_size(px(11.))
+                                                        .on_click(cx.listener(|_, _, window, cx| {
+                                                            if let Err(err) = open_in_explorer(&app_data_dir()) {
+                                                                window.push_notification(
+                                                                    Notification::error(err.to_string()),
+                                                                    cx,
+                                                                );
+                                                            }
+                                                        })),
                                                     ),
-                                            )
-                                            .child(
-                                                v_flex()
-                                                    .gap(px(6.))
-                                                    .p(px(10.))
-                                                    .rounded(px(6.))
-                                                    .border_1()
-                                                    .border_color(p.stroke)
-                                                    .bg(p.chart_surface)
-                                                    .child(info_kv_row(
-                                                        "操作系统",
-                                                        self.host_info.os_display.clone(),
-                                                        p.ink,
-                                                        p,
-                                                    ))
-                                                    .child(info_kv_row(
-                                                        "主机与处理器",
-                                                        format!(
-                                                            "{} · {} 逻辑核心 ({})",
-                                                            self.host_info.computer_name,
-                                                            self.host_info.cpu_cores,
-                                                            self.host_info.arch
-                                                        ),
-                                                        p.muted,
-                                                        p,
-                                                    ))
-                                                    .child(info_kv_row(
-                                                        "当前运行权限",
-                                                        if self.status.is_admin {
-                                                            "管理员权限（已解锁 TUN 虚拟网卡）".to_string()
-                                                        } else {
-                                                            "普通权限（开启 TUN 需管理员重启）".to_string()
-                                                        },
-                                                        if self.status.is_admin { p.net } else { p.upload },
-                                                        p,
-                                                    ))
-                                                    .child(info_kv_row(
-                                                        "Geo 分流数据库",
-                                                        format!(
-                                                            "{geo_ready}/3 就绪（Country.mmdb · geoip · geosite）"
-                                                        ),
-                                                        if geo_ready == 3 { p.net } else { p.upload },
-                                                        p,
-                                                    ))
-                                                    .child(info_kv_row(
-                                                        "渲染外观 / 自启",
-                                                        format!(
-                                                            "{} · 开机自启 {}",
-                                                            if self.host_info.mica_supported {
-                                                                "Windows 11 原生 Mica"
-                                                            } else {
-                                                                "Fluent 实色外观"
-                                                            },
-                                                            if self.state.auto_launch { "已开启" } else { "未开启" }
-                                                        ),
-                                                        p.muted,
-                                                        p,
-                                                    )),
                                             ),
+                                    )
+                                    .child(
+                                        v_flex()
+                                            .gap(px(5.))
+                                            .p(px(10.))
+                                            .rounded(px(6.))
+                                            .border_1()
+                                            .border_color(p.stroke)
+                                            .bg(p.chart_surface)
+                                            .child(info_kv_row(
+                                                "操作系统",
+                                                format!(
+                                                    "{}{}",
+                                                    self.host_info.os_display,
+                                                    if self.host_info.mica_supported { " · Mica" } else { "" }
+                                                ),
+                                                p.ink,
+                                                p,
+                                            ))
+                                            .child(info_kv_row(
+                                                "主机硬件",
+                                                format!(
+                                                    "{} · {} 核 ({})",
+                                                    self.host_info.computer_name,
+                                                    self.host_info.cpu_cores,
+                                                    self.host_info.arch
+                                                ),
+                                                p.muted,
+                                                p,
+                                            ))
+                                            .child(info_kv_row(
+                                                "Geo / 权限",
+                                                format!(
+                                                    "Geo {geo_ready}/3 · {}",
+                                                    if self.status.is_admin { "管理员" } else { "普通权限" }
+                                                ),
+                                                if geo_ready == 3 && self.status.is_admin {
+                                                    p.net
+                                                } else {
+                                                    p.muted
+                                                },
+                                                p,
+                                            )),
                                     ),
                             ),
                     ),
