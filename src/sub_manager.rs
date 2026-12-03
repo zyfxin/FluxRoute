@@ -56,19 +56,130 @@ fn now_unix() -> u64 {
         .unwrap_or(0)
 }
 
-pub fn fetch_subscription_yaml(
-    url: &str,
-) -> Result<(String, usize, u64, u64, u64, u64)> {
-    let config = ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(20)))
-        .build();
-    let agent: ureq::Agent = config.into();
+pub const DEFAULT_SUB_USER_AGENT: &str = "clash-verge/v2.2.3 mihomo/1.19.33";
 
-    let mut resp = agent
-        .get(url)
-        .header("User-Agent", "clash-verge/v2.2.3 mihomo/1.19.33")
-        .call()
-        .with_context(|| format!("下载订阅失败: {url}"))?;
+pub fn extract_url_host(url: &str) -> String {
+    let trimmed = url.trim();
+    let without_scheme = trimmed
+        .strip_prefix("https://")
+        .or_else(|| trimmed.strip_prefix("http://"))
+        .unwrap_or(trimmed);
+    let host_port = without_scheme
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or("");
+    host_port.split('@').next_back().unwrap_or(host_port).to_string()
+}
+
+fn percent_decode_utf8(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let Ok(hex) = std::str::from_utf8(&bytes[i + 1..i + 3])
+                && let Ok(val) = u8::from_str_radix(hex, 16)
+            {
+                out.push(val);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).to_string()
+}
+
+fn parse_content_disposition_name(header: &str) -> Option<String> {
+    for part in header.split(';') {
+        let trimmed = part.trim();
+        let lower = trimmed.to_ascii_lowercase();
+        if let Some(rest) = lower.strip_prefix("filename*=") {
+            let orig = &trimmed[trimmed.len() - rest.len()..];
+            let raw = orig
+                .trim_matches('"')
+                .split("''")
+                .nth(1)
+                .unwrap_or(orig.trim_matches('"'));
+            let decoded = percent_decode_utf8(raw);
+            let clean = decoded
+                .trim()
+                .trim_end_matches(".yaml")
+                .trim_end_matches(".yml")
+                .trim()
+                .to_string();
+            if !clean.is_empty() {
+                return Some(clean);
+            }
+        } else if let Some(rest) = lower.strip_prefix("filename=") {
+            let orig = &trimmed[trimmed.len() - rest.len()..];
+            let raw = orig.trim_matches('"');
+            let decoded = percent_decode_utf8(raw);
+            let clean = decoded
+                .trim()
+                .trim_end_matches(".yaml")
+                .trim_end_matches(".yml")
+                .trim()
+                .to_string();
+            if !clean.is_empty() {
+                return Some(clean);
+            }
+        }
+    }
+    None
+}
+
+fn build_sub_agent(timeout_secs: u64, proxy_port: Option<u16>) -> Result<ureq::Agent> {
+    let secs = timeout_secs.clamp(5, 120);
+    let mut cfg = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(secs)));
+    if let Some(port) = proxy_port {
+        let proxy = ureq::Proxy::new(&format!("http://127.0.0.1:{port}"))?;
+        cfg = cfg.proxy(Some(proxy));
+    }
+    Ok(cfg.build().new_agent())
+}
+
+pub fn fetch_subscription_yaml_with_opts(
+    url: &str,
+    user_agent: &str,
+    timeout_secs: u64,
+    proxy_port: Option<u16>,
+    force_proxy: bool,
+) -> Result<(String, usize, u64, u64, u64, u64, Option<String>)> {
+    let ua = if user_agent.trim().is_empty() {
+        DEFAULT_SUB_USER_AGENT
+    } else {
+        user_agent.trim()
+    };
+
+    let call_once = |port: Option<u16>| -> Result<ureq::http::Response<ureq::Body>> {
+        let agent = build_sub_agent(timeout_secs, port)?;
+        agent
+            .get(url)
+            .header("User-Agent", ua)
+            .call()
+            .with_context(|| format!("下载订阅失败: {url}"))
+    };
+
+    let mut resp = if force_proxy {
+        if let Some(port) = proxy_port {
+            call_once(Some(port))?
+        } else {
+            return Err(anyhow!("当前内核未运行，无法通过代理更新订阅"));
+        }
+    } else {
+        match call_once(None) {
+            Ok(r) => r,
+            Err(direct_err) => {
+                if let Some(port) = proxy_port {
+                    call_once(Some(port)).map_err(|_| direct_err)?
+                } else {
+                    return Err(direct_err);
+                }
+            }
+        }
+    };
 
     let userinfo = resp
         .headers()
@@ -77,13 +188,27 @@ pub fn fetch_subscription_yaml(
         .map(parse_subscription_userinfo)
         .unwrap_or((0, 0, 0, 0));
 
+    let suggested_name = resp
+        .headers()
+        .get("content-disposition")
+        .and_then(|v| v.to_str().ok())
+        .and_then(parse_content_disposition_name);
+
     let body = resp
         .body_mut()
         .read_to_string()
         .context("读取订阅响应内容失败")?;
 
     let node_count = count_valid_proxies(&body)?;
-    Ok((body, node_count, userinfo.0, userinfo.1, userinfo.2, userinfo.3))
+    Ok((
+        body,
+        node_count,
+        userinfo.0,
+        userinfo.1,
+        userinfo.2,
+        userinfo.3,
+        suggested_name,
+    ))
 }
 
 fn count_valid_proxies(yaml_str: &str) -> Result<usize> {
@@ -129,19 +254,31 @@ fn parse_subscription_userinfo(header: &str) -> (u64, u64, u64, u64) {
     (upload, download, total, expire)
 }
 
-pub fn add_subscription_from_url(name: &str, url: &str) -> Result<SubscriptionRecord> {
+pub fn add_subscription_from_url(
+    name: &str,
+    url: &str,
+    proxy_port: Option<u16>,
+) -> Result<SubscriptionRecord> {
     let clean_url = url.trim();
     if clean_url.is_empty() {
         return Err(anyhow!("订阅链接不能为空"));
     }
 
-    let (body, node_count, upload, download, total, expire) = fetch_subscription_yaml(clean_url)?;
+    let (body, node_count, upload, download, total, expire, suggested_name) =
+        fetch_subscription_yaml_with_opts(clean_url, "", 20, proxy_port, false)?;
     let id = uuid::Uuid::new_v4().to_string();
     let file_name = format!("{id}.yaml");
-    let clean_name = if name.trim().is_empty() {
-        "未命名订阅".to_string()
-    } else {
+    let clean_name = if !name.trim().is_empty() {
         name.trim().to_string()
+    } else if let Some(s) = suggested_name {
+        s
+    } else {
+        let host = extract_url_host(clean_url);
+        if host.is_empty() {
+            "新订阅".to_string()
+        } else {
+            host
+        }
     };
 
     fs::create_dir_all(profiles_dir())?;
@@ -151,7 +288,12 @@ pub fn add_subscription_from_url(name: &str, url: &str) -> Result<SubscriptionRe
     let record = SubscriptionRecord {
         id,
         name: clean_name,
+        description: String::new(),
         url: clean_url.to_string(),
+        user_agent: String::new(),
+        timeout_secs: 20,
+        update_interval_mins: 1440,
+        use_proxy_for_update: false,
         file_name,
         include_in_aggregation: true,
         node_count,
@@ -166,7 +308,11 @@ pub fn add_subscription_from_url(name: &str, url: &str) -> Result<SubscriptionRe
     Ok(record)
 }
 
-pub fn update_subscription_by_id(id: &str) -> Result<SubscriptionRecord> {
+pub fn update_subscription_by_id_with_proxy(
+    id: &str,
+    proxy_port: Option<u16>,
+    force_proxy: bool,
+) -> Result<SubscriptionRecord> {
     let mut subs = load_subscriptions();
     let idx = subs
         .iter()
@@ -178,7 +324,16 @@ pub fn update_subscription_by_id(id: &str) -> Result<SubscriptionRecord> {
         return Err(anyhow!("该订阅为本地导入且无远程 URL"));
     }
 
-    let (body, node_count, upload, download, total, expire) = fetch_subscription_yaml(&url)?;
+    let ua = subs[idx].user_agent.clone();
+    let timeout = if subs[idx].timeout_secs == 0 {
+        20
+    } else {
+        subs[idx].timeout_secs
+    };
+    let use_proxy = force_proxy || subs[idx].use_proxy_for_update;
+
+    let (body, node_count, upload, download, total, expire, _) =
+        fetch_subscription_yaml_with_opts(&url, &ua, timeout, proxy_port, use_proxy)?;
     fs::create_dir_all(profiles_dir())?;
     fs::write(profile_yaml_path(&subs[idx]), body)?;
 
@@ -275,7 +430,12 @@ pub fn import_from_clash_verge() -> Result<(usize, Option<String>)> {
         let rec = SubscriptionRecord {
             id: id.clone(),
             name: raw_name,
+            description: String::new(),
             url,
+            user_agent: String::new(),
+            timeout_secs: 20,
+            update_interval_mins: 1440,
+            use_proxy_for_update: false,
             file_name,
             include_in_aggregation: true,
             node_count,

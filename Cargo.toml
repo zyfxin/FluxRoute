@@ -8,6 +8,7 @@ description = "Windows 11 native Mica proxy router with multi-subscription per-p
 
 [dependencies]
 anyhow = "1.0"
+flate2 = "1.1"
 gpui-kit = "0.12.0"
 raw-window-handle = "0.6"
 rfd = "0.16"
@@ -34,6 +35,7 @@ features = [
 
 [target.'cfg(target_os = "windows")'.build-dependencies]
 embed-resource = "3.0"
+flate2 = "1.1"
 
 [dev-dependencies]
 resvg = "0.49"

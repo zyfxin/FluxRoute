@@ -190,25 +190,25 @@ pub fn build_standalone_config_yaml(
         Value::Mapping(profile_cfg),
     );
 
-    // Ensure fresh installs automatically download GeoIP/GeoSite/MMDB/ASN without needing Clash Verge
+    // Ensure fresh installs automatically download GeoIP/GeoSite/MMDB/ASN via CDN accessible in China without needing Clash Verge
     let geox_key = Value::String("geox-url".to_string());
     if !root_map.contains_key(&geox_key) {
         let mut geox = Mapping::new();
         geox.insert(
             Value::String("geoip".to_string()),
-            Value::String("https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geoip.dat".to_string()),
+            Value::String("https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/geoip.dat".to_string()),
         );
         geox.insert(
             Value::String("geosite".to_string()),
-            Value::String("https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geosite.dat".to_string()),
+            Value::String("https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/geosite.dat".to_string()),
         );
         geox.insert(
             Value::String("mmdb".to_string()),
-            Value::String("https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/country.mmdb".to_string()),
+            Value::String("https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/country.mmdb".to_string()),
         );
         geox.insert(
             Value::String("asn".to_string()),
-            Value::String("https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/GeoLite2-ASN.mmdb".to_string()),
+            Value::String("https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/GeoLite2-ASN.mmdb".to_string()),
         );
         root_map.insert(geox_key, Value::Mapping(geox));
     }

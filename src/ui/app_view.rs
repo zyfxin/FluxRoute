@@ -31,13 +31,13 @@ use crate::state_store::{
     app_data_dir, apply_standalone_config, generate_config_from_state, load_state, save_state,
 };
 use crate::sub_manager::{
-    add_subscription_from_url, import_from_clash_verge, load_aggregated_proxies,
-    load_subscriptions, merge_proxies_with_subscriptions, save_subscriptions,
-    update_subscription_by_id,
+    DEFAULT_SUB_USER_AGENT, add_subscription_from_url, extract_url_host, import_from_clash_verge,
+    load_aggregated_proxies, load_subscriptions, merge_proxies_with_subscriptions,
+    profile_yaml_path, save_subscriptions, update_subscription_by_id_with_proxy,
 };
 use crate::sys_proxy::{
     collect_system_host_info, is_auto_launch_enabled, is_system_proxy_enabled, is_user_admin,
-    open_in_explorer, open_url_in_browser, relaunch_as_admin, set_auto_launch,
+    open_file_in_editor, open_in_explorer, open_url_in_browser, relaunch_as_admin, set_auto_launch,
     set_windows_system_proxy_with_bypass,
 };
 use crate::tray_win::{
@@ -299,6 +299,15 @@ pub struct AppRouterView {
     log_search_input: Entity<InputState>,
     sub_name_input: Entity<InputState>,
     sub_url_input: Entity<InputState>,
+    sub_edit_name_input: Entity<InputState>,
+    sub_edit_desc_input: Entity<InputState>,
+    sub_edit_url_input: Entity<InputState>,
+    sub_edit_ua_input: Entity<InputState>,
+    sub_edit_timeout_input: Entity<InputState>,
+    sub_edit_interval_input: Entity<InputState>,
+    editing_sub_id: Option<String>,
+    sub_edit_use_proxy: bool,
+    sub_edit_aggregate: bool,
     port_input: Entity<InputState>,
     bypass_input: Entity<InputState>,
     rule_selects: HashMap<String, Entity<SelectState<SearchableVec<ProxyOption>>>>,
@@ -382,10 +391,28 @@ impl AppRouterView {
             InputState::new(window, cx).placeholder("过滤日志关键字、域名、规则或报错信息...")
         });
         let sub_name_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("订阅名称（如：主力机场）")
+            InputState::new(window, cx).placeholder("订阅名称（留空则自动识别）")
         });
         let sub_url_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("粘贴 Clash / Mihomo 订阅链接 https://...")
+        });
+        let sub_edit_name_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("订阅名称")
+        });
+        let sub_edit_desc_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("可选备注或机场说明")
+        });
+        let sub_edit_url_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("https://...")
+        });
+        let sub_edit_ua_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(format!("默认: {DEFAULT_SUB_USER_AGENT}"))
+        });
+        let sub_edit_timeout_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("20")
+        });
+        let sub_edit_interval_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("1440")
         });
         let port_input = cx.new(|cx| {
             InputState::new(window, cx).default_value(state.mixed_port.to_string())
@@ -579,6 +606,15 @@ impl AppRouterView {
             log_search_input,
             sub_name_input,
             sub_url_input,
+            sub_edit_name_input,
+            sub_edit_desc_input,
+            sub_edit_url_input,
+            sub_edit_ua_input,
+            sub_edit_timeout_input,
+            sub_edit_interval_input,
+            editing_sub_id: None,
+            sub_edit_use_proxy: false,
+            sub_edit_aggregate: true,
             port_input,
             bypass_input,
             rule_selects: HashMap::new(),
@@ -1734,9 +1770,14 @@ impl AppRouterView {
         self.is_busy = true;
         cx.notify();
 
+        let proxy_port = if self.status.is_connected || self.core.is_running() {
+            Some(self.state.mixed_port)
+        } else {
+            None
+        };
         let task = cx
             .background_executor()
-            .spawn(async move { add_subscription_from_url(&name, &url) });
+            .spawn(async move { add_subscription_from_url(&name, &url, proxy_port) });
 
         cx.spawn_in(window, async move |this, cx| {
             let res = task.await;
@@ -1806,11 +1847,26 @@ impl AppRouterView {
     }
 
     fn update_subscription(&mut self, sub_id: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.update_subscription_mode(sub_id, false, window, cx);
+    }
+
+    fn update_subscription_mode(
+        &mut self,
+        sub_id: String,
+        force_proxy: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.is_busy = true;
         cx.notify();
-        let task = cx
-            .background_executor()
-            .spawn(async move { update_subscription_by_id(&sub_id) });
+        let proxy_port = if self.status.is_connected || self.core.is_running() {
+            Some(self.state.mixed_port)
+        } else {
+            None
+        };
+        let task = cx.background_executor().spawn(async move {
+            update_subscription_by_id_with_proxy(&sub_id, proxy_port, force_proxy)
+        });
         cx.spawn_in(window, async move |this, cx| {
             let res = task.await;
             _ = this.update_in(cx, |this, window, cx| {
@@ -1832,6 +1888,116 @@ impl AppRouterView {
             });
         })
         .detach();
+    }
+
+    fn open_sub_edit_modal(&mut self, sub_id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(sub) = self.subscriptions.iter().find(|s| s.id == sub_id).cloned() else {
+            return;
+        };
+        self.sub_edit_name_input
+            .update(cx, |i, cx| i.set_value(sub.name.clone(), window, cx));
+        self.sub_edit_desc_input
+            .update(cx, |i, cx| i.set_value(sub.description.clone(), window, cx));
+        self.sub_edit_url_input
+            .update(cx, |i, cx| i.set_value(sub.url.clone(), window, cx));
+        self.sub_edit_ua_input
+            .update(cx, |i, cx| i.set_value(sub.user_agent.clone(), window, cx));
+        let timeout_str = if sub.timeout_secs == 0 {
+            "20".to_string()
+        } else {
+            sub.timeout_secs.to_string()
+        };
+        let interval_str = if sub.update_interval_mins == 0 {
+            "1440".to_string()
+        } else {
+            sub.update_interval_mins.to_string()
+        };
+        self.sub_edit_timeout_input
+            .update(cx, |i, cx| i.set_value(timeout_str, window, cx));
+        self.sub_edit_interval_input
+            .update(cx, |i, cx| i.set_value(interval_str, window, cx));
+        self.sub_edit_use_proxy = sub.use_proxy_for_update;
+        self.sub_edit_aggregate = sub.include_in_aggregation;
+        self.editing_sub_id = Some(sub.id);
+        cx.notify();
+    }
+
+    fn save_sub_edit_modal(
+        &mut self,
+        trigger_update: bool,
+        force_proxy: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(sub_id) = self.editing_sub_id.clone() else {
+            return;
+        };
+        let new_name = self.sub_edit_name_input.read(cx).value().trim().to_string();
+        let new_desc = self.sub_edit_desc_input.read(cx).value().trim().to_string();
+        let new_url = self.sub_edit_url_input.read(cx).value().trim().to_string();
+        let new_ua = self.sub_edit_ua_input.read(cx).value().trim().to_string();
+        let new_timeout = self
+            .sub_edit_timeout_input
+            .read(cx)
+            .value()
+            .trim()
+            .parse::<u64>()
+            .unwrap_or(20)
+            .clamp(5, 120);
+        let new_interval = self
+            .sub_edit_interval_input
+            .read(cx)
+            .value()
+            .trim()
+            .parse::<u64>()
+            .unwrap_or(1440);
+
+        if new_name.is_empty() {
+            window.push_notification(Notification::warning("订阅名称不能为空"), cx);
+            return;
+        }
+
+        let mut agg_changed = false;
+        if let Some(sub) = self.subscriptions.iter_mut().find(|s| s.id == sub_id) {
+            sub.name = new_name.clone();
+            sub.description = new_desc;
+            sub.url = new_url;
+            sub.user_agent = new_ua;
+            sub.timeout_secs = new_timeout;
+            sub.update_interval_mins = new_interval;
+            sub.use_proxy_for_update = self.sub_edit_use_proxy;
+            if sub.include_in_aggregation != self.sub_edit_aggregate {
+                sub.include_in_aggregation = self.sub_edit_aggregate;
+                agg_changed = true;
+            }
+        }
+        if let Err(err) = save_subscriptions(&self.subscriptions) {
+            window.push_notification(Notification::error(format!("保存订阅配置失败: {err}")), cx);
+            return;
+        }
+        self.editing_sub_id = None;
+        window.push_notification(Notification::success(format!("已保存「{new_name}」配置")), cx);
+        if trigger_update {
+            self.update_subscription_mode(sub_id, force_proxy, window, cx);
+        } else if agg_changed {
+            self.apply_config(window, cx);
+        }
+        cx.notify();
+    }
+
+    fn copy_text_to_clipboard(
+        &self,
+        text: &str,
+        label: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if text.trim().is_empty() {
+            window.push_notification(Notification::warning("该订阅没有可复制的链接"), cx);
+            return;
+        }
+        cx.write_to_clipboard(ClipboardItem::new_string(text.to_string()));
+        window.push_notification(Notification::success(format!("已复制{label}")), cx);
     }
 
     fn sync_all_rule_selects(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2191,6 +2357,26 @@ fn format_expire_summary(expire_ts: u64) -> (String, bool) {
     }
 }
 
+fn format_relative_time(ts: u64) -> String {
+    if ts == 0 {
+        return "未知".to_string();
+    }
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let diff = now.saturating_sub(ts);
+    if diff < 60 {
+        "刚刚更新".to_string()
+    } else if diff < 3600 {
+        format!("{} 分钟前", diff / 60)
+    } else if diff < 86400 {
+        format!("{} 小时前", diff / 3600)
+    } else {
+        format!("{} 天前", diff / 86400)
+    }
+}
+
 fn render_sparkline(samples: &VecDeque<u64>, color: Hsla, p: &ArgusPalette) -> Div {
     let max_val = samples.iter().copied().max().unwrap_or(0).max(1024);
     h_flex()
@@ -2348,6 +2534,9 @@ impl Render for AppRouterView {
             })
             .when(self.show_tun_modal, |root| {
                 root.child(self.render_tun_modal(&p, cx))
+            })
+            .when(self.editing_sub_id.is_some(), |root| {
+                root.child(self.render_sub_edit_modal(&p, cx))
             })
     }
 }
@@ -4989,8 +5178,15 @@ impl AppRouterView {
                                 let sub_id_card = sub.id.clone();
                                 let sub_name_card = sub.name.clone();
                                 let sub_id_agg = sub.id.clone();
+                                let sub_id_edit = sub.id.clone();
                                 let sub_id_upd = sub.id.clone();
                                 let sub_id_del = sub.id.clone();
+                                let sub_url_copy = sub.url.clone();
+                                let sub_yaml_path = profile_yaml_path(sub);
+                                let sub_host = extract_url_host(&sub.url);
+                                let sub_desc = sub.description.trim().to_string();
+                                let updated_rel = format_relative_time(sub.updated_at);
+                                let (expire_text, expire_warn) = format_expire_summary(sub.expire_ts);
                                 let hover_bg = p.hover_strong;
                                 let hover_border = p.stroke_strong;
 
@@ -5053,7 +5249,7 @@ impl AppRouterView {
                                                 v_flex()
                                                     .flex_1()
                                                     .min_w_0()
-                                                    .gap(px(6.))
+                                                    .gap(px(5.))
                                                     .child(
                                                         h_flex()
                                                             .items_center()
@@ -5063,6 +5259,7 @@ impl AppRouterView {
                                                                     .text_size(px(14.))
                                                                     .font_weight(LABEL_WEIGHT)
                                                                     .text_color(p.ink)
+                                                                    .truncate()
                                                                     .child(sub.name.clone()),
                                                             )
                                                             .when(is_active, |d| {
@@ -5077,12 +5274,51 @@ impl AppRouterView {
                                                                 p.muted,
                                                                 p.layer_strong,
                                                             ))
-                                                            .when(!is_active, |d| {
-                                                                d.child(
+                                                            .when(sub.use_proxy_for_update, |d| {
+                                                                d.child(micro_badge(
+                                                                    "代理更新",
+                                                                    p.net,
+                                                                    p.net.opacity(0.14),
+                                                                ))
+                                                            })
+                                                            .child(
+                                                                div()
+                                                                    .text_size(px(11.))
+                                                                    .text_color(p.faint)
+                                                                    .child(updated_rel),
+                                                            ),
+                                                    )
+                                                    // Host / URL preview + Description + Expiry
+                                                    .child(
+                                                        h_flex()
+                                                            .items_center()
+                                                            .gap(px(10.))
+                                                            .min_w_0()
+                                                            .when(!sub_host.is_empty(), |r| {
+                                                                r.child(
                                                                     div()
-                                                                        .text_size(px(11.))
+                                                                        .text_size(px(11.5))
+                                                                        .text_color(p.muted)
+                                                                        .truncate()
+                                                                        .child(sub_host),
+                                                                )
+                                                            })
+                                                            .when(!sub_desc.is_empty(), |r| {
+                                                                r.child(
+                                                                    div()
+                                                                        .text_size(px(11.5))
                                                                         .text_color(p.faint)
-                                                                        .child("点击卡片即可切换"),
+                                                                        .truncate()
+                                                                        .child(format!("· {sub_desc}")),
+                                                                )
+                                                            })
+                                                            .when(sub.expire_ts > 0, |r| {
+                                                                r.child(
+                                                                    div()
+                                                                        .flex_shrink_0()
+                                                                        .text_size(px(11.))
+                                                                        .text_color(if expire_warn { p.upload } else { p.faint })
+                                                                        .child(format!("到期：{expire_text}")),
                                                                 )
                                                             }),
                                                     )
@@ -5124,8 +5360,9 @@ impl AppRouterView {
                                                 div()
                                                     .id(SharedString::from(format!("sub-actions-{}", sub.id)))
                                                     .flex()
+                                                    .flex_shrink_0()
                                                     .items_center()
-                                                    .gap(px(8.))
+                                                    .gap(px(6.))
                                                     .on_mouse_down(MouseButton::Left, |_, _, cx| {
                                                         cx.stop_propagation();
                                                     })
@@ -5139,7 +5376,7 @@ impl AppRouterView {
                                                         )))
                                                         .small()
                                                         .checked(sub.include_in_aggregation)
-                                                        .label("聚合节点")
+                                                        .label("聚合")
                                                         .on_click(cx.listener(
                                                             move |this, checked, window, cx| {
                                                                 if let Some(s) = this
@@ -5150,6 +5387,75 @@ impl AppRouterView {
                                                                     s.include_in_aggregation = *checked;
                                                                     let _ = save_subscriptions(&this.subscriptions);
                                                                     this.apply_config(window, cx);
+                                                                }
+                                                            },
+                                                        )),
+                                                    )
+                                                    .when(!sub.url.is_empty(), |d| {
+                                                        d.child(
+                                                            fluent_tool_btn(
+                                                                format!("sub-copy-{}", sub.id),
+                                                                "复制链接",
+                                                                None,
+                                                                false,
+                                                                p,
+                                                            )
+                                                            .h(px(26.))
+                                                            .px(px(8.))
+                                                            .text_size(px(11.5))
+                                                            .on_click(cx.listener(
+                                                                move |this, _, window, cx| {
+                                                                    this.copy_text_to_clipboard(
+                                                                        &sub_url_copy,
+                                                                        "订阅链接",
+                                                                        window,
+                                                                        cx,
+                                                                    );
+                                                                },
+                                                            )),
+                                                        )
+                                                    })
+                                                    .child(
+                                                        fluent_tool_btn(
+                                                            format!("sub-edit-{}", sub.id),
+                                                            "编辑",
+                                                            Some(CatalogIcon::SlidersHorizontal),
+                                                            false,
+                                                            p,
+                                                        )
+                                                        .h(px(26.))
+                                                        .px(px(8.))
+                                                        .text_size(px(11.5))
+                                                        .on_click(cx.listener(
+                                                            move |this, _, window, cx| {
+                                                                this.open_sub_edit_modal(
+                                                                    &sub_id_edit,
+                                                                    window,
+                                                                    cx,
+                                                                );
+                                                            },
+                                                        )),
+                                                    )
+                                                    .child(
+                                                        fluent_tool_btn(
+                                                            format!("sub-yaml-{}", sub.id),
+                                                            "YAML",
+                                                            Some(CatalogIcon::FolderOpen),
+                                                            false,
+                                                            p,
+                                                        )
+                                                        .h(px(26.))
+                                                        .px(px(8.))
+                                                        .text_size(px(11.5))
+                                                        .on_click(cx.listener(
+                                                            move |_, _, window, cx| {
+                                                                if let Err(err) =
+                                                                    open_file_in_editor(&sub_yaml_path)
+                                                                {
+                                                                    window.push_notification(
+                                                                        Notification::error(err.to_string()),
+                                                                        cx,
+                                                                    );
                                                                 }
                                                             },
                                                         )),
@@ -7172,6 +7478,306 @@ impl AppRouterView {
                                     this.show_tun_modal = false;
                                     cx.notify();
                                 })),
+                            ),
+                    ),
+            )
+    }
+
+    fn render_sub_edit_modal(&self, p: &ArgusPalette, cx: &mut Context<Self>) -> impl IntoElement {
+        let editing_sub = self
+            .editing_sub_id
+            .as_deref()
+            .and_then(|id| self.subscriptions.iter().find(|s| s.id == id))
+            .cloned();
+        let is_remote = !self.sub_edit_url_input.read(cx).value().trim().is_empty();
+        let yaml_path = editing_sub.as_ref().map(profile_yaml_path);
+        let hover_bg = p.hover_strong;
+
+        div()
+            .id("sub-edit-modal-scrim")
+            .absolute()
+            .inset_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(Hsla::from(rgb(0x000000)).opacity(if p.dark { 0.54 } else { 0.32 }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.editing_sub_id = None;
+                    cx.notify();
+                }),
+            )
+            .child(
+                v_flex()
+                    .id("sub-edit-modal-dialog")
+                    .w(px(580.))
+                    .max_w(relative(0.92))
+                    .rounded(px(10.))
+                    .border_1()
+                    .border_color(p.stroke_strong)
+                    .bg(p.flyout)
+                    .p(px(18.))
+                    .gap(px(12.))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                        cx.stop_propagation();
+                    })
+                    // Header
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                h_flex()
+                                    .items_center()
+                                    .gap(px(8.))
+                                    .child(fluent_icon(CatalogIcon::SlidersHorizontal, 16., p.accent))
+                                    .child(
+                                        div()
+                                            .text_size(px(15.))
+                                            .font_weight(LABEL_WEIGHT)
+                                            .text_color(p.ink)
+                                            .child("编辑订阅配置"),
+                                    )
+                                    .child(micro_badge(
+                                        if is_remote { "远程订阅" } else { "本地配置" },
+                                        p.accent,
+                                        p.accent.opacity(0.14),
+                                    )),
+                            )
+                            .child(
+                                div()
+                                    .id("sub-edit-modal-close")
+                                    .size(px(28.))
+                                    .rounded(px(6.))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .cursor_pointer()
+                                    .hover(move |s| s.bg(hover_bg))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.editing_sub_id = None;
+                                        cx.notify();
+                                    }))
+                                    .child(fluent_icon(CatalogIcon::X, 15., p.muted)),
+                            ),
+                    )
+                    // Name & Description
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .gap(px(10.))
+                            .child(
+                                v_flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .gap(px(4.))
+                                    .child(
+                                        div()
+                                            .text_size(px(11.5))
+                                            .text_color(p.muted)
+                                            .child("名称"),
+                                    )
+                                    .child(Input::new(&self.sub_edit_name_input).small()),
+                            )
+                            .child(
+                                v_flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .gap(px(4.))
+                                    .child(
+                                        div()
+                                            .text_size(px(11.5))
+                                            .text_color(p.muted)
+                                            .child("描述 / 备注"),
+                                    )
+                                    .child(Input::new(&self.sub_edit_desc_input).small()),
+                            ),
+                    )
+                    // Subscription URL + Copy Button
+                    .child(
+                        v_flex()
+                            .w_full()
+                            .gap(px(4.))
+                            .child(
+                                h_flex()
+                                    .w_full()
+                                    .items_center()
+                                    .justify_between()
+                                    .child(
+                                        div()
+                                            .text_size(px(11.5))
+                                            .text_color(p.muted)
+                                            .child("订阅链接"),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("sub-edit-copy-url")
+                                            .text_size(px(11.5))
+                                            .text_color(p.accent)
+                                            .cursor_pointer()
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                let u = this.sub_edit_url_input.read(cx).value().to_string();
+                                                this.copy_text_to_clipboard(&u, "订阅链接", window, cx);
+                                            }))
+                                            .child("复制链接"),
+                                    ),
+                            )
+                            .child(Input::new(&self.sub_edit_url_input).small()),
+                    )
+                    // User-Agent
+                    .child(
+                        v_flex()
+                            .w_full()
+                            .gap(px(4.))
+                            .child(
+                                div()
+                                    .text_size(px(11.5))
+                                    .text_color(p.muted)
+                                    .child("User-Agent（留空使用默认）"),
+                            )
+                            .child(Input::new(&self.sub_edit_ua_input).small()),
+                    )
+                    // Timeout & Update Interval
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .gap(px(10.))
+                            .child(
+                                v_flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .gap(px(4.))
+                                    .child(
+                                        div()
+                                            .text_size(px(11.5))
+                                            .text_color(p.muted)
+                                            .child("HTTP 请求超时（秒）"),
+                                    )
+                                    .child(Input::new(&self.sub_edit_timeout_input).small()),
+                            )
+                            .child(
+                                v_flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .gap(px(4.))
+                                    .child(
+                                        div()
+                                            .text_size(px(11.5))
+                                            .text_color(p.muted)
+                                            .child("更新间隔（分钟）"),
+                                    )
+                                    .child(Input::new(&self.sub_edit_interval_input).small()),
+                            ),
+                    )
+                    // Switches
+                    .child(settings_toggle_row(
+                        "sub-edit-use-proxy",
+                        "使用内核代理更新",
+                        "更新订阅时通过本地 Mihomo 代理端口拉取，适合直连受限的机场链接",
+                        self.sub_edit_use_proxy,
+                        p,
+                        cx.listener(|this, checked: &bool, _, cx| {
+                            this.sub_edit_use_proxy = *checked;
+                            cx.notify();
+                        }),
+                    ))
+                    .child(settings_toggle_row(
+                        "sub-edit-agg",
+                        "参与跨订阅节点聚合",
+                        "开启后此订阅的所有节点会出现在「进程分流」与「🌐 全部聚合节点」中",
+                        self.sub_edit_aggregate,
+                        p,
+                        cx.listener(|this, checked: &bool, _, cx| {
+                            this.sub_edit_aggregate = *checked;
+                            cx.notify();
+                        }),
+                    ))
+                    // Footer Actions
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .items_center()
+                            .justify_between()
+                            .pt(px(4.))
+                            .child(
+                                h_flex()
+                                    .gap(px(6.))
+                                    .when_some(yaml_path, |r, path| {
+                                        r.child(
+                                            fluent_tool_btn(
+                                                "sub-edit-open-yaml",
+                                                "打开 YAML 文件",
+                                                Some(CatalogIcon::FolderOpen),
+                                                false,
+                                                p,
+                                            )
+                                            .h(px(30.))
+                                            .px(px(10.))
+                                            .text_size(px(12.))
+                                            .on_click(cx.listener(move |_, _, window, cx| {
+                                                if let Err(err) = open_file_in_editor(&path) {
+                                                    window.push_notification(
+                                                        Notification::error(err.to_string()),
+                                                        cx,
+                                                    );
+                                                }
+                                            })),
+                                        )
+                                    })
+                                    .when(is_remote, |r| {
+                                        r.child(
+                                            fluent_tool_btn(
+                                                "sub-edit-proxy-update",
+                                                "保存并代理更新",
+                                                Some(CatalogIcon::RefreshCw),
+                                                false,
+                                                p,
+                                            )
+                                            .h(px(30.))
+                                            .px(px(10.))
+                                            .text_size(px(12.))
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.save_sub_edit_modal(true, true, window, cx);
+                                            })),
+                                        )
+                                    }),
+                            )
+                            .child(
+                                h_flex()
+                                    .gap(px(8.))
+                                    .child(
+                                        fluent_tool_btn(
+                                            "sub-edit-cancel",
+                                            "取消",
+                                            None,
+                                            false,
+                                            p,
+                                        )
+                                        .h(px(30.))
+                                        .px(px(12.))
+                                        .text_size(px(12.))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.editing_sub_id = None;
+                                            cx.notify();
+                                        })),
+                                    )
+                                    .child(
+                                        fluent_tool_btn(
+                                            "sub-edit-save",
+                                            "保存",
+                                            Some(CatalogIcon::Check),
+                                            true,
+                                            p,
+                                        )
+                                        .h(px(30.))
+                                        .px(px(14.))
+                                        .text_size(px(12.))
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.save_sub_edit_modal(false, false, window, cx);
+                                        })),
+                                    ),
                             ),
                     ),
             )

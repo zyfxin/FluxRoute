@@ -34,6 +34,36 @@ pub fn core_config_path() -> PathBuf {
     core_data_dir().join("config.yaml")
 }
 
+/// Unpacks the built-in gzip-compressed Mihomo core embedded at compile time (100% offline!).
+#[cfg(has_embedded_core)]
+pub fn extract_embedded_mihomo_core() -> Result<PathBuf> {
+    use flate2::read::GzDecoder;
+    const EMBEDDED_MIHOMO_GZ: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/mihomo.exe.gz"));
+
+    let dir = core_data_dir();
+    fs::create_dir_all(&dir)?;
+    let target = managed_core_path();
+    let tmp = dir.join("mihomo.exe.unpacking");
+
+    let mut decoder = GzDecoder::new(EMBEDDED_MIHOMO_GZ);
+    let mut out = File::create(&tmp).context("创建内置 Mihomo 解压文件失败")?;
+    io::copy(&mut decoder, &mut out).context("解压内置 Mihomo 内核失败")?;
+    drop(out);
+
+    let _ = fs::remove_file(&target);
+    fs::rename(&tmp, &target).or_else(|_| {
+        fs::copy(&tmp, &target)?;
+        let _ = fs::remove_file(&tmp);
+        Ok::<(), io::Error>(())
+    })?;
+    Ok(target)
+}
+
+#[cfg(not(has_embedded_core))]
+pub fn extract_embedded_mihomo_core() -> Result<PathBuf> {
+    Err(anyhow!("当前构建未内嵌 Mihomo 内核"))
+}
+
 /// Finds FluxRoute's own Mihomo binary (never borrows Clash Verge's system service core).
 pub fn find_mihomo_binary() -> Option<PathBuf> {
     let mut candidates = Vec::new();
@@ -484,17 +514,27 @@ impl CoreProcessManager {
             .or_else(find_mihomo_binary)
         {
             Some(found) => found,
-            None => {
-                self.push_log("[Core] 未检测到本地 Mihomo 内核，正在从 GitHub 自动下载官方内核...");
-                let (downloaded, tag) = download_official_mihomo_core(None).with_context(|| {
-                    "未找到本地 mihomo.exe，且自动从 GitHub 下载失败；可在「系统设置」手动选择或重新下载内核"
-                })?;
-                self.push_log(format!(
-                    "[Core] 已自动安装官方 Mihomo 内核 ({tag}): {}",
-                    downloaded.display()
-                ));
-                downloaded
-            }
+            None => match extract_embedded_mihomo_core() {
+                Ok(unpacked) => {
+                    self.push_log(format!(
+                        "[Core] 已自动释放内置 Mihomo 内核: {}",
+                        unpacked.display()
+                    ));
+                    unpacked
+                }
+                Err(_) => {
+                    self.push_log("[Core] 未检测到本地 Mihomo 内核，正在从 GitHub 自动下载官方内核...");
+                    let (downloaded, tag) =
+                        download_official_mihomo_core(None).with_context(|| {
+                            "未找到本地 mihomo.exe，且自动从 GitHub 下载失败；可在「系统设置」手动选择或重新下载内核"
+                        })?;
+                    self.push_log(format!(
+                        "[Core] 已自动安装官方 Mihomo 内核 ({tag}): {}",
+                        downloaded.display()
+                    ));
+                    downloaded
+                }
+            },
         };
         if let Ok(mut cp) = self.core_path.lock() {
             *cp = Some(bin.clone());

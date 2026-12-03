@@ -23,12 +23,6 @@ use ui::theme;
 
 fn run_self_check() -> i32 {
     let core = CoreProcessManager::new();
-    let Some(bin) = core.core_binary_path() else {
-        eprintln!("FAIL: core/mihomo.exe not found");
-        return 1;
-    };
-    println!("BundledCore: {}", bin.display());
-
     let mut state = state_store::load_state();
     // Ensure safe non-TUN dry boot during automated check
     state.tun_enabled = false;
@@ -71,6 +65,12 @@ fn run_self_check() -> i32 {
         eprintln!("FAIL start standalone core: {e}");
         return 1;
     }
+
+    let Some(bin) = core.core_binary_path() else {
+        eprintln!("FAIL: core/mihomo.exe not found");
+        return 1;
+    };
+    println!("BundledCore: {}", bin.display());
 
     let client = pipe_client();
     let status = client.get_standalone_status(

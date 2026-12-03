@@ -199,6 +199,36 @@ pub fn open_in_explorer(path: &Path) -> Result<()> {
     }
 }
 
+/// Opens a config/YAML file in the user's default associated editor, falling back to Notepad if unassociated.
+pub fn open_file_in_editor(path: &Path) -> Result<()> {
+    #[cfg(target_os = "windows")]
+    unsafe {
+        let path_str = path.display().to_string();
+        let path_w: Vec<u16> = path_str.encode_utf16().chain(std::iter::once(0)).collect();
+        let verb_w: Vec<u16> = "open\0".encode_utf16().collect();
+        let ret = ShellExecuteW(
+            None,
+            PCWSTR(verb_w.as_ptr()),
+            PCWSTR(path_w.as_ptr()),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        );
+        if (ret.0 as isize) <= 32 {
+            std::process::Command::new("notepad.exe")
+                .arg(path)
+                .spawn()
+                .with_context(|| format!("无法打开配置文件: {}", path.display()))?;
+        }
+        Ok(())
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = path;
+        Ok(())
+    }
+}
+
 pub fn collect_system_host_info() -> SystemHostInfo {
     let cpu_cores = std::thread::available_parallelism()
         .map(|n| n.get())

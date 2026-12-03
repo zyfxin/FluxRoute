@@ -33,15 +33,11 @@ jobs:
         shell: pwsh
         run: cargo test --no-fail-fast
 
-      - name: Build release executable
-        shell: pwsh
-        run: cargo build --release
-
-      - name: Download latest Mihomo Windows core
+      - name: Download latest Mihomo Windows core (for embedding + portable bundle)
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          New-Item -ItemType Directory -Force -Path dist/portable/core | Out-Null
+          New-Item -ItemType Directory -Force -Path core, dist/portable/core | Out-Null
           $headers = @{ "User-Agent" = "FluxRoute-Release-CI" }
           $release = Invoke-RestMethod -Uri "https://api.github.com/repos/MetaCubeX/mihomo/releases/latest" -Headers $headers
           $asset = $release.assets | Where-Object {
@@ -56,9 +52,14 @@ jobs:
             Expand-Archive -Path "mihomo.zip" -DestinationPath "mihomo_extracted" -Force
             $exe = Get-ChildItem -Path "mihomo_extracted" -Recurse -Filter "*.exe" | Select-Object -First 1
             if ($exe) {
+              Copy-Item $exe.FullName -Destination "core/mihomo.exe"
               Copy-Item $exe.FullName -Destination "dist/portable/core/mihomo.exe"
             }
           }
+
+      - name: Build self-contained release executable
+        shell: pwsh
+        run: cargo build --release
 
       - name: Package release artifacts
         shell: pwsh

@@ -97,7 +97,17 @@ pub struct SubscriptionRecord {
     pub id: String,
     pub name: String,
     #[serde(default)]
+    pub description: String,
+    #[serde(default)]
     pub url: String,
+    #[serde(default)]
+    pub user_agent: String,
+    #[serde(default = "default_sub_timeout")]
+    pub timeout_secs: u64,
+    #[serde(default = "default_sub_interval")]
+    pub update_interval_mins: u64,
+    #[serde(default)]
+    pub use_proxy_for_update: bool,
     pub file_name: String,
     #[serde(default = "default_true")]
     pub include_in_aggregation: bool,
@@ -113,6 +123,14 @@ pub struct SubscriptionRecord {
     pub expire_ts: u64,
     #[serde(default)]
     pub updated_at: u64,
+}
+
+fn default_sub_timeout() -> u64 {
+    20
+}
+
+fn default_sub_interval() -> u64 {
+    1440
 }
 
 pub const DEFAULT_PROXY_BYPASS: &str = "localhost;127.*;10.*;172.16.*;172.17.*;172.18.*;172.19.*;172.20.*;172.21.*;172.22.*;172.23.*;172.24.*;172.25.*;172.26.*;172.27.*;172.28.*;172.29.*;172.30.*;172.31.*;192.168.*;<local>";
